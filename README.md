@@ -12,11 +12,11 @@ A zero-lag, minimalist Android whiteboard: one smooth pen, a huge colour studio,
 
 ## Features
 
-- **Pen only** — no highlighter, shapes or text. Round cap/join, anti-aliased, dithering, 2–36 dp with Fine / Medium / Bold / Marker presets.
+- **Pen only** — no highlighter, shapes or text. Round cap/join, anti-aliased, dithering, a genuinely thin 1–24 dp range with Fine (1.5) / Medium (3) / Bold (6) / Marker (12) presets.
 - **Colour studio** — 62 curated swatches in six categories, an interactive HSV saturation/value square, a 360° hue bar, validated `#RRGGBB` input and the last 10 used colours.
-- **Dual eraser** — pixel-accurate Free Eraser (`CLEAR` on the transparent stroke bitmap, adjustable 8–64 dp) and whole-stroke Line Eraser with fast segment-vs-polyline hit testing.
+- **Dual eraser** — pixel-accurate Free Eraser (`CLEAR` on the transparent stroke bitmap, adjustable 8–48 dp) and whole-stroke Line Eraser with fast segment-vs-polyline hit testing. Tapping the eraser button always shows both modes.
 - **Undo / redo** — 50 snapshots covering pen strokes, eraser strokes, line-erase deletions and Clear.
-- **Infinite vertical canvas** — one finger always draws instantly; two fingers drag with inertial fling; a 36 dp finger guard turns accidental double-taps into scrolling; a thin right-edge thumb scrolls one-handed.
+- **Infinite vertical canvas** — one finger always draws instantly; two fingers drag with inertial fling; a 36 dp finger guard turns accidental double-taps into scrolling; a thin right-edge thumb scrolls one-handed. Long-press anywhere to flip between pen and eraser.
 - **Adaptive black & white** — pure black ink on the white page and pure white ink on the black page follow the theme; chromatic colours keep their exact ARGB values. System bar icons switch with the theme.
 - **Maximised drawing space** — compact pill toolbar, one-tap collapse to a 36 dp translucent handle, and the toolbar fades to 15% and stops intercepting touches while you draw.
 

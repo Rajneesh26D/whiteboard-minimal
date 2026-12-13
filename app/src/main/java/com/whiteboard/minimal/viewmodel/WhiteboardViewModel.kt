@@ -37,12 +37,12 @@ data class WhiteboardUiState(
     val isEraser: Boolean get() = tool != ToolMode.PEN
 
     companion object {
-        const val DEFAULT_PEN_WIDTH_DP = 6f
-        const val DEFAULT_ERASER_WIDTH_DP = 24f
-        const val MIN_PEN_WIDTH_DP = 2f
-        const val MAX_PEN_WIDTH_DP = 36f
+        const val DEFAULT_PEN_WIDTH_DP = 3f
+        const val DEFAULT_ERASER_WIDTH_DP = 20f
+        const val MIN_PEN_WIDTH_DP = 1f
+        const val MAX_PEN_WIDTH_DP = 24f
         const val MIN_ERASER_WIDTH_DP = 8f
-        const val MAX_ERASER_WIDTH_DP = 64f
+        const val MAX_ERASER_WIDTH_DP = 48f
         const val MAX_RECENT_COLORS = 10
     }
 }
@@ -102,6 +102,13 @@ class WhiteboardViewModel(application: Application) : AndroidViewModel(applicati
     fun selectFreeEraser() = selectTool(ToolMode.FREE_ERASER)
 
     fun selectLineEraser() = selectTool(ToolMode.LINE_ERASER)
+
+    /** Long-press on the canvas flips between writing and the free eraser. */
+    fun togglePenEraser() {
+        selectTool(
+            if (_uiState.value.tool == ToolMode.PEN) ToolMode.FREE_ERASER else ToolMode.PEN,
+        )
+    }
 
     fun setColor(colorArgb: Int) {
         _uiState.update { it.copy(colorArgb = colorArgb) }

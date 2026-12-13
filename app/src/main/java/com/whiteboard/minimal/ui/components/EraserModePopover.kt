@@ -73,6 +73,13 @@ fun EraserModePopover(
                 selected = currentTool == ToolMode.LINE_ERASER,
                 onClick = onSelectLine,
             )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Tip: long-press anywhere on the canvas to flip between pen and eraser.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
     }
 }

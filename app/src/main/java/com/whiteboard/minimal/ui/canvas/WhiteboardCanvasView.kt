@@ -9,9 +9,11 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.util.AttributeSet
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.OverScroller
 import androidx.annotation.VisibleForTesting
 import com.whiteboard.minimal.data.ARGB_BLACK
@@ -61,8 +63,8 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     private var canvasTheme: CanvasTheme = CanvasTheme.WHITE
     private var inkColorArgb: Int = ARGB_BLACK
 
-    private var penWidthPx: Float = 6f * resources.displayMetrics.density
-    private var eraserWidthPx: Float = 24f * resources.displayMetrics.density
+    private var penWidthPx: Float = 3f * resources.displayMetrics.density
+    private var eraserWidthPx: Float = 20f * resources.displayMetrics.density
 
     private var actions: List<CanvasAction> = emptyList()
     private var renderedActions: List<CanvasAction> = emptyList()
@@ -90,6 +92,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     var onLineErased: ((Set<String>) -> Unit)? = null
     var onDrawingChanged: ((Boolean) -> Unit)? = null
     var onScrollChanged: ((ScrollInfo) -> Unit)? = null
+    var onLongPressToggleTool: (() -> Unit)? = null
 
     // ----------------------------------------------------------------- paints
 
@@ -140,12 +143,16 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     private var lastScreenY = 0f
     private var lineEraseLastWorldX = 0f
     private var lineEraseLastWorldY = 0f
+    private var lineEraseMoved = false
     private val erasedThisGesture = HashSet<String>()
 
     private var isScrolling = false
     private var lastFocusY = 0f
     private var scrollVelocityTracker: VelocityTracker? = null
     private val scroller = OverScroller(context)
+
+    private var longPressTriggered = false
+    private val longPressRunnable = Runnable { handleLongPress() }
 
     private val density = resources.displayMetrics.density
     private val guardSlopPx = 12f * density
@@ -194,7 +201,9 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     }
 
     fun setPenWidthDp(dp: Float) {
-        val px = dp * density
+        // Clamp to a hairline at the low end so a "1 dp" pen never renders as
+        // a blurred multi-pixel blob on low-density devices.
+        val px = (dp * density).coerceAtLeast(1f)
         if (abs(px - penWidthPx) > 0.01f) penWidthPx = px
     }
 
@@ -503,9 +512,11 @@ class WhiteboardCanvasView @JvmOverloads constructor(
                 lastScreenY = event.y
                 activePointerId = event.getPointerId(0)
                 beginGesture(event.x, event.y)
+                armLongPress()
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                disarmLongPress()
                 val canEnterScroll = !isScrolling &&
                     gesture != Gesture.NONE &&
                     event.pointerCount == 2 &&
@@ -529,7 +540,10 @@ class WhiteboardCanvasView @JvmOverloads constructor(
                         if (!movedBeforeGuard) {
                             val dx = event.getX(idx) - downX
                             val dy = event.getY(idx) - downY
-                            if (hypot(dx, dy) > guardSlopPx) movedBeforeGuard = true
+                            if (hypot(dx, dy) > guardSlopPx) {
+                                movedBeforeGuard = true
+                                disarmLongPress()
+                            }
                         }
                         moveGesture(event, idx)
                     }
@@ -537,6 +551,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
+                disarmLongPress()
                 if (isScrolling) {
                     lastFocusY = averageFocusYExcluding(event, event.actionIndex)
                 } else if (gesture != Gesture.NONE &&
@@ -550,6 +565,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_UP -> {
+                disarmLongPress()
                 if (isScrolling) {
                     finishScroll(event)
                 } else {
@@ -558,6 +574,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                disarmLongPress()
                 scrollVelocityTracker?.recycle()
                 scrollVelocityTracker = null
                 isScrolling = false
@@ -566,6 +583,28 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             }
         }
         return true
+    }
+
+    // ------------------------------------------------------------- long press
+
+    private fun armLongPress() {
+        removeCallbacks(longPressRunnable)
+        longPressTriggered = false
+        postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
+    }
+
+    private fun disarmLongPress() {
+        removeCallbacks(longPressRunnable)
+    }
+
+    private fun handleLongPress() {
+        if (longPressTriggered) return
+        if (gesture == Gesture.NONE) return
+        if (movedBeforeGuard) return
+        longPressTriggered = true
+        cancelActiveGesture()
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        onLongPressToggleTool?.invoke()
     }
 
     private fun beginGesture(x: Float, y: Float) {
@@ -595,7 +634,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             Gesture.LINE_ERASE -> {
                 lineEraseLastWorldX = x
                 lineEraseLastWorldY = worldY
-                lineEraseSegment(x, worldY, x, worldY)
+                lineEraseMoved = false
             }
 
             Gesture.NONE -> Unit
@@ -677,6 +716,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         lineEraseSegment(lineEraseLastWorldX, lineEraseLastWorldY, screenX, worldY)
         lineEraseLastWorldX = screenX
         lineEraseLastWorldY = worldY
+        lineEraseMoved = true
     }
 
     private fun lineEraseSegment(x1: Float, y1: Float, x2: Float, y2: Float) {
@@ -714,7 +754,17 @@ class WhiteboardCanvasView @JvmOverloads constructor(
                 finishPenStroke()
             }
             Gesture.FREE_ERASE -> finishFreeErase(screenX, screenY)
-            Gesture.LINE_ERASE -> Unit
+            Gesture.LINE_ERASE -> {
+                // A tap (no drag) erases the stroke under the finger on release.
+                if (!lineEraseMoved) {
+                    lineEraseSegment(
+                        lineEraseLastWorldX,
+                        lineEraseLastWorldY,
+                        lineEraseLastWorldX,
+                        lineEraseLastWorldY,
+                    )
+                }
+            }
             Gesture.NONE -> Unit
         }
         gesture = Gesture.NONE
@@ -769,6 +819,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     }
 
     private fun cancelActiveGesture() {
+        disarmLongPress()
         val wasFreeErase = gesture == Gesture.FREE_ERASE
         gesture = Gesture.NONE
         activePoints.clear()
@@ -861,6 +912,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        disarmLongPress()
         scroller.forceFinished(true)
         scrollVelocityTracker?.recycle()
         scrollVelocityTracker = null

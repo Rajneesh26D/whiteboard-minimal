@@ -97,6 +97,7 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
                     view.onLineErased = { ids -> viewModel.eraseStrokes(ids) }
                     view.onDrawingChanged = { active -> viewModel.setActivelyDrawing(active) }
                     view.onScrollChanged = { info -> scrollInfo.value = info }
+                    view.onLongPressToggleTool = { viewModel.togglePenEraser() }
                 }
             },
             update = { view ->
@@ -159,12 +160,10 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
                 onEraserClick = {
                     showThickness = false
                     showColorSheet = false
-                    if (state.tool == ToolMode.PEN) {
-                        viewModel.selectFreeEraser()
-                        showEraserModes = false
-                    } else {
-                        showEraserModes = !showEraserModes
-                    }
+                    if (state.tool == ToolMode.PEN) viewModel.selectFreeEraser()
+                    // Always surface the mode chooser so the whole-stroke Line
+                    // eraser is one tap away, not hidden behind a second tap.
+                    showEraserModes = !showEraserModes
                 },
                 onUndo = {
                     viewModel.undo()
@@ -219,6 +218,8 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
                     previewColorArgb = state.colorArgb,
                     onPenWidthChange = viewModel::setPenWidth,
                     onEraserWidthChange = viewModel::setEraserWidth,
+                    onSelectPen = viewModel::selectPen,
+                    onSelectEraser = viewModel::selectFreeEraser,
                 )
             }
         }
