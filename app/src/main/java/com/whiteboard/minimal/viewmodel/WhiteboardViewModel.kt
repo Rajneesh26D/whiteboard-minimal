@@ -1,0 +1,300 @@
+package com.whiteboard.minimal.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.whiteboard.minimal.data.ARGB_BLACK
+import com.whiteboard.minimal.data.ARGB_WHITE
+import com.whiteboard.minimal.data.CanvasAction
+import com.whiteboard.minimal.data.CanvasRepository
+import com.whiteboard.minimal.data.CanvasTheme
+import com.whiteboard.minimal.data.SavedCanvasState
+import com.whiteboard.minimal.data.ToolMode
+import com.whiteboard.minimal.data.adaptColorToTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class WhiteboardUiState(
+    val actions: List<CanvasAction> = emptyList(),
+    val theme: CanvasTheme = CanvasTheme.WHITE,
+    val tool: ToolMode = ToolMode.PEN,
+    val colorArgb: Int = ARGB_BLACK,
+    val penWidthDp: Float = DEFAULT_PEN_WIDTH_DP,
+    val eraserWidthDp: Float = DEFAULT_ERASER_WIDTH_DP,
+    val recentColors: List<Int> = emptyList(),
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val isActivelyDrawing: Boolean = false,
+    val isLoading: Boolean = true,
+) {
+    val hasContent: Boolean get() = actions.isNotEmpty()
+    val isEraser: Boolean get() = tool != ToolMode.PEN
+
+    companion object {
+        const val DEFAULT_PEN_WIDTH_DP = 6f
+        const val DEFAULT_ERASER_WIDTH_DP = 24f
+        const val MIN_PEN_WIDTH_DP = 2f
+        const val MAX_PEN_WIDTH_DP = 36f
+        const val MIN_ERASER_WIDTH_DP = 8f
+        const val MAX_ERASER_WIDTH_DP = 64f
+        const val MAX_RECENT_COLORS = 10
+    }
+}
+
+/**
+ * Single source of truth for the board. All mutations go through here; the
+ * canvas view renders the emitted [actions] list and reports gestures back.
+ *
+ * Undo/redo stores immutable list snapshots. Because actions themselves are
+ * immutable, a snapshot costs one list reference, not a deep copy.
+ */
+class WhiteboardViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = CanvasRepository(application)
+
+    private val _uiState = MutableStateFlow(WhiteboardUiState())
+    val uiState: StateFlow<WhiteboardUiState> = _uiState.asStateFlow()
+
+    private val undoStack = ArrayDeque<List<CanvasAction>>()
+    private val redoStack = ArrayDeque<List<CanvasAction>>()
+
+    private var saveJob: Job? = null
+    private var loaded = false
+
+    init {
+        viewModelScope.launch {
+            val saved = repository.load()
+            undoStack.clear()
+            redoStack.clear()
+            _uiState.update { current ->
+                current.copy(
+                    // If the user already drew something while loading finished,
+                    // keep it after the restored actions instead of dropping it.
+                    actions = saved.actions + current.actions,
+                    theme = saved.theme,
+                    colorArgb = if (saved.theme == CanvasTheme.BLACK) ARGB_WHITE else ARGB_BLACK,
+                    recentColors = saved.recentColors.take(WhiteboardUiState.MAX_RECENT_COLORS),
+                    canUndo = false,
+                    canRedo = false,
+                    isLoading = false,
+                )
+            }
+            loaded = true
+        }
+    }
+
+    // ---------------------------------------------------------------- tools
+
+    fun selectTool(tool: ToolMode) {
+        if (_uiState.value.tool != tool) {
+            _uiState.update { it.copy(tool = tool, isActivelyDrawing = false) }
+        }
+    }
+
+    fun selectPen() = selectTool(ToolMode.PEN)
+
+    fun selectFreeEraser() = selectTool(ToolMode.FREE_ERASER)
+
+    fun selectLineEraser() = selectTool(ToolMode.LINE_ERASER)
+
+    fun setColor(colorArgb: Int) {
+        _uiState.update { it.copy(colorArgb = colorArgb) }
+    }
+
+    fun setPenWidth(dp: Float) {
+        _uiState.update {
+            it.copy(penWidthDp = dp.coerceIn(WhiteboardUiState.MIN_PEN_WIDTH_DP, WhiteboardUiState.MAX_PEN_WIDTH_DP))
+        }
+    }
+
+    fun setEraserWidth(dp: Float) {
+        _uiState.update {
+            it.copy(
+                eraserWidthDp = dp.coerceIn(
+                    WhiteboardUiState.MIN_ERASER_WIDTH_DP,
+                    WhiteboardUiState.MAX_ERASER_WIDTH_DP,
+                ),
+            )
+        }
+    }
+
+    fun toggleTheme() {
+        _uiState.update { current ->
+            val newTheme = if (current.theme == CanvasTheme.WHITE) CanvasTheme.BLACK else CanvasTheme.WHITE
+            current.copy(
+                theme = newTheme,
+                colorArgb = adaptColorToTheme(current.colorArgb, current.theme, newTheme),
+            )
+        }
+        scheduleSave()
+    }
+
+    /** Compose toolbar needs to know when a finger is down to fade itself out. */
+    fun setActivelyDrawing(active: Boolean) {
+        if (_uiState.value.isActivelyDrawing != active) {
+            _uiState.update { it.copy(isActivelyDrawing = active) }
+        }
+    }
+
+    // ---------------------------------------------------------- drawing ops
+
+    fun commitPenStroke(stroke: CanvasAction.PenStroke) {
+        if (stroke.points.isEmpty()) return
+        pushUndo(_uiState.value.actions)
+        val color = stroke.colorArgb
+        _uiState.update { current ->
+            current.copy(
+                actions = current.actions + stroke,
+                recentColors = latestRecentColors(current.recentColors, color),
+            )
+        }
+        scheduleSave()
+    }
+
+    fun commitFreeErase(stroke: CanvasAction.FreeEraseStroke) {
+        if (stroke.points.isEmpty()) return
+        pushUndo(_uiState.value.actions)
+        _uiState.update { current -> current.copy(actions = current.actions + stroke) }
+        scheduleSave()
+    }
+
+    /** Whole-stroke Line Eraser: removes every crossed pen stroke in one step. */
+    fun eraseStrokes(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val current = _uiState.value.actions
+        val remaining = current.filterNot { it is CanvasAction.PenStroke && it.id in ids }
+        if (remaining.size == current.size) return
+        pushUndo(current)
+        _uiState.update { state ->
+            state.copy(actions = remaining, canUndo = undoStack.isNotEmpty(), canRedo = redoStack.isNotEmpty())
+        }
+        scheduleSave()
+    }
+
+    fun setActionsSnapshot(actions: List<CanvasAction>) {
+        pushUndo(_uiState.value.actions)
+        _uiState.update { it.copy(actions = actions) }
+        scheduleSave()
+    }
+
+    // ---------------------------------------------------------- undo / redo
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val current = _uiState.value.actions
+        val previous = undoStack.removeLast()
+        pushRedo(current)
+        _uiState.update {
+            it.copy(
+                actions = previous,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+            )
+        }
+        scheduleSave(immediate = true)
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        val current = _uiState.value.actions
+        val next = redoStack.removeLast()
+        pushUndoSnapshot(current)
+        _uiState.update {
+            it.copy(
+                actions = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+            )
+        }
+        scheduleSave(immediate = true)
+    }
+
+    fun canUndo(): Boolean = undoStack.isNotEmpty()
+
+    fun canRedo(): Boolean = redoStack.isNotEmpty()
+
+    /** Returns true when there was something to clear (so the UI can offer Undo). */
+    fun clearCanvas(): Boolean {
+        val current = _uiState.value.actions
+        if (current.isEmpty()) return false
+        pushUndo(current)
+        _uiState.update {
+            it.copy(
+                actions = emptyList(),
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+            )
+        }
+        scheduleSave(immediate = true)
+        return true
+    }
+
+    // -------------------------------------------------------------- saving
+
+    fun saveNow() {
+        if (!loaded) return
+        saveJob?.cancel()
+        val snapshot = snapshot()
+        viewModelScope.launch(Dispatchers.IO) { repository.save(snapshot) }
+    }
+
+    private fun scheduleSave(immediate: Boolean = false) {
+        if (!loaded) return
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            if (!immediate) delay(AUTO_SAVE_DELAY_MS)
+            repository.save(snapshot())
+        }
+    }
+
+    private fun snapshot(): SavedCanvasState {
+        val state = _uiState.value
+        return SavedCanvasState(
+            actions = state.actions,
+            theme = state.theme,
+            recentColors = state.recentColors,
+        )
+    }
+
+    private fun pushUndo(actions: List<CanvasAction>) {
+        pushUndoSnapshot(actions)
+        redoStack.clear()
+        _uiState.update { it.copy(canUndo = true, canRedo = false) }
+    }
+
+    private fun pushUndoSnapshot(actions: List<CanvasAction>) {
+        undoStack.addLast(actions)
+        while (undoStack.size > MAX_HISTORY_STEPS) undoStack.removeFirst()
+    }
+
+    private fun pushRedo(actions: List<CanvasAction>) {
+        redoStack.addLast(actions)
+        while (redoStack.size > MAX_HISTORY_STEPS) redoStack.removeFirst()
+    }
+
+    private fun latestRecentColors(current: List<Int>, color: Int): List<Int> {
+        val next = ArrayList<Int>(WhiteboardUiState.MAX_RECENT_COLORS)
+        next.add(color)
+        for (existing in current) {
+            if (next.size >= WhiteboardUiState.MAX_RECENT_COLORS) break
+            if (existing != color) next.add(existing)
+        }
+        return next
+    }
+
+    override fun onCleared() {
+        saveJob?.cancel()
+        super.onCleared()
+    }
+
+    companion object {
+        const val MAX_HISTORY_STEPS = 50
+        const val AUTO_SAVE_DELAY_MS = 1500L
+    }
+}

@@ -1,0 +1,69 @@
+# Whiteboard Minimal
+
+A zero-lag, minimalist Android whiteboard: one smooth pen, a huge colour studio, two erasers, undo/redo and an endless vertical page. Built with 100% Kotlin, Jetpack Compose (minimal floating UI) and a custom hardware-accelerated `View` for drawing.
+
+## Why it feels instant
+
+- **Unbuffered touch**: `requestUnbufferedDispatch()` on every `ACTION_DOWN`.
+- **Historical points** from `MotionEvent` are folded into the stroke, so fast flicks stay smooth.
+- **Quadratic Bézier smoothing** through segment midpoints.
+- **Two-layer rendering**: finished strokes live on one viewport-sized transparent bitmap; the active finger draws a single path on top. Per-frame cost stays flat even with thousands of strokes.
+- Only visible actions (bounding-box culling) are replayed when the viewport moves.
+
+## Features
+
+- **Pen only** — no highlighter, shapes or text. Round cap/join, anti-aliased, dithering, 2–36 dp with Fine / Medium / Bold / Marker presets.
+- **Colour studio** — 62 curated swatches in six categories, an interactive HSV saturation/value square, a 360° hue bar, validated `#RRGGBB` input and the last 10 used colours.
+- **Dual eraser** — pixel-accurate Free Eraser (`CLEAR` on the transparent stroke bitmap, adjustable 8–64 dp) and whole-stroke Line Eraser with fast segment-vs-polyline hit testing.
+- **Undo / redo** — 50 snapshots covering pen strokes, eraser strokes, line-erase deletions and Clear.
+- **Infinite vertical canvas** — one finger always draws instantly; two fingers drag with inertial fling; a 36 dp finger guard turns accidental double-taps into scrolling; a thin right-edge thumb scrolls one-handed.
+- **Adaptive black & white** — pure black ink on the white page and pure white ink on the black page follow the theme; chromatic colours keep their exact ARGB values. System bar icons switch with the theme.
+- **Maximised drawing space** — compact pill toolbar, one-tap collapse to a 36 dp translucent handle, and the toolbar fades to 15% and stops intercepting touches while you draw.
+
+## Architecture
+
+```
+app/src/main/java/com/whiteboard/minimal/
+├── MainActivity.kt                 edge-to-edge, system bar contrast
+├── data/
+│   ├── CanvasModels.kt             @Serializable models + colour logic
+│   └── CanvasRepository.kt         atomic JSON save (temp + rename, backup)
+├── viewmodel/
+│   └── WhiteboardViewModel.kt      StateFlow, undo/redo, debounced autosave
+├── ui/
+│   ├── WhiteboardScreen.kt         AndroidView + floating overlays
+│   ├── theme/Theme.kt              pure black / pure white M3 schemes
+│   ├── canvas/
+│   │   ├── StrokeHitTester.kt      pure Kotlin line-erase maths
+│   │   └── WhiteboardCanvasView.kt rendering + touch + scrolling
+│   └── components/
+│       ├── FloatingToolbar.kt
+│       ├── ColorPickerSheet.kt
+│       ├── ThicknessPopover.kt
+│       ├── EraserModePopover.kt
+│       └── EdgeScrollBar.kt
+```
+
+State lives in `WhiteboardUiState` (`StateFlow`) and flows one way: the view reports completed actions, the ViewModel owns the immutable action list, Compose re-renders the canvas from it. Autosave debounces 1500 ms and also saves immediately in `onPause()`.
+
+## Build
+
+The project targets `minSdk 26`, `targetSdk 35`, `compileSdk 35`.
+
+```sh
+adev ./gradlew assembleDebug --console=plain
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Or open `app/build/outputs/apk/debug/app-debug.apk` with Android's installer.
+
+## Tests
+
+```sh
+# JVM unit tests: hit testing, colour adaptation, JSON round trip
+adev ./gradlew testDebugUnitTest --console=plain
+
+# Compile the instrumented Compose UI tests (run with a connected device)
+adev ./gradlew assembleDebugAndroidTest --console=plain
+adev ./gradlew connectedDebugAndroidTest --console=plain
+```
