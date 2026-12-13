@@ -20,8 +20,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -63,9 +65,12 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
     var showEraserModes by rememberSaveable { mutableStateOf(false) }
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
     var showUndoBar by remember { mutableStateOf(false) }
+    var colorSheetSeed by remember { mutableIntStateOf(state.colorArgb) }
 
     var canvasView by remember { mutableStateOf<WhiteboardCanvasView?>(null) }
-    var scrollInfo by remember {
+    // Held as a plain State and read inside ScrollBarLayer so a scroll frame
+    // recomposes only the thin scrollbar, never the toolbar or the sheet.
+    val scrollInfo = remember {
         mutableStateOf(WhiteboardCanvasView.ScrollInfo(0f, 0f, 1, 1f))
     }
 
@@ -91,7 +96,7 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
                     view.onFreeEraseCommitted = { stroke -> viewModel.commitFreeErase(stroke) }
                     view.onLineErased = { ids -> viewModel.eraseStrokes(ids) }
                     view.onDrawingChanged = { active -> viewModel.setActivelyDrawing(active) }
-                    view.onScrollChanged = { info -> scrollInfo = info }
+                    view.onScrollChanged = { info -> scrollInfo.value = info }
                 }
             },
             update = { view ->
@@ -105,17 +110,8 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
             modifier = Modifier.fillMaxSize(),
         )
 
-        EdgeScrollBar(
-            scrollFraction = if (scrollInfo.maxScroll > 0f) {
-                scrollInfo.scrollOffset / scrollInfo.maxScroll
-            } else {
-                0f
-            },
-            visibleFraction = if (scrollInfo.contentHeight > 0f) {
-                scrollInfo.viewportHeight / scrollInfo.contentHeight
-            } else {
-                1f
-            },
+        ScrollBarLayer(
+            scrollInfo = scrollInfo,
             interactive = !state.isActivelyDrawing && !showColorSheet &&
                 !showThickness && !showEraserModes,
             onScrollToFraction = { fraction -> canvasView?.scrollToFraction(fraction) },
@@ -157,6 +153,7 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
                 onColorClick = {
                     showThickness = false
                     showEraserModes = false
+                    colorSheetSeed = state.colorArgb
                     showColorSheet = true
                 },
                 onEraserClick = {
@@ -249,7 +246,7 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
 
         if (showColorSheet) {
             ColorPickerSheet(
-                currentColor = state.colorArgb,
+                currentColor = colorSheetSeed,
                 recentColors = state.recentColors,
                 onColorSelected = viewModel::setColor,
                 onDismiss = { showColorSheet = false },
@@ -291,6 +288,35 @@ private fun closePopovers(
     onThickness()
     onEraser()
     onColor()
+}
+
+/**
+ * Reads the scroll [State] here, not in the parent, so a scroll frame only
+ * recomposes this tiny layer instead of the toolbar, popovers and canvas host.
+ */
+@Composable
+private fun ScrollBarLayer(
+    scrollInfo: State<WhiteboardCanvasView.ScrollInfo>,
+    interactive: Boolean,
+    onScrollToFraction: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val info = scrollInfo.value
+    EdgeScrollBar(
+        scrollFraction = if (info.maxScroll > 0f) {
+            info.scrollOffset / info.maxScroll
+        } else {
+            0f
+        },
+        visibleFraction = if (info.contentHeight > 0f) {
+            info.viewportHeight / info.contentHeight
+        } else {
+            1f
+        },
+        interactive = interactive,
+        onScrollToFraction = onScrollToFraction,
+        modifier = modifier,
+    )
 }
 
 @Composable

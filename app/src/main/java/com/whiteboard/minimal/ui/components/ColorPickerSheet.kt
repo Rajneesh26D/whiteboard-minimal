@@ -12,17 +12,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -35,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -140,6 +143,10 @@ fun ColorPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // The sheet keeps its own live colour while a finger drags the HSV square,
+    // and pushes a single update to the ViewModel when the gesture settles.
+    // That avoids recomposing the whole screen for every touch sample.
+    var picked by remember { mutableIntStateOf(currentColor) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -147,82 +154,92 @@ fun ColorPickerSheet(
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .fillMaxHeight(0.86f)
+                .padding(horizontal = 20.dp),
+            contentPadding = PaddingValues(bottom = 28.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Color",
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    Text(
-                        text = currentColor.toHexString(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Color",
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        Text(
+                            text = picked.toHexString(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color(picked))
+                            .border(
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                CircleShape,
+                            )
+                            .semantics { contentDescription = "Current color" },
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color(currentColor))
-                        .border(
-                            BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            CircleShape,
-                        )
-                        .semantics { contentDescription = "Current color" },
-                )
-            }
-
-            Spacer(Modifier.height(18.dp))
-            SectionTitle("Quick picks")
-            Spacer(Modifier.height(8.dp))
-            SwatchRow(
-                colors = QUICK_COLORS,
-                currentColor = currentColor,
-                size = 30.dp,
-                onColorSelected = onColorSelected,
-            )
-
-            Spacer(Modifier.height(20.dp))
-            SectionTitle("Custom")
-            Spacer(Modifier.height(10.dp))
-            HsvPicker(
-                color = currentColor,
-                onColorChange = onColorSelected,
-            )
-
-            Spacer(Modifier.height(14.dp))
-            HexField(
-                color = currentColor,
-                onColorChange = onColorSelected,
-            )
-
-            if (recentColors.isNotEmpty()) {
-                Spacer(Modifier.height(20.dp))
-                SectionTitle("Recent")
+                Spacer(Modifier.height(18.dp))
+                SectionTitle("Quick picks")
                 Spacer(Modifier.height(8.dp))
                 SwatchRow(
-                    colors = recentColors.take(10),
-                    currentColor = currentColor,
-                    size = 32.dp,
-                    onColorSelected = onColorSelected,
+                    colors = QUICK_COLORS,
+                    currentColor = picked,
+                    size = 30.dp,
+                    onColorSelected = {
+                        picked = it
+                        onColorSelected(it)
+                    },
                 )
+                Spacer(Modifier.height(20.dp))
+                SectionTitle("Custom")
+                Spacer(Modifier.height(10.dp))
+                HsvPicker(
+                    color = picked,
+                    onPreview = { picked = it },
+                    onCommit = {
+                        picked = it
+                        onColorSelected(it)
+                    },
+                )
+                Spacer(Modifier.height(14.dp))
+                HexField(
+                    color = picked,
+                    onColorChange = {
+                        picked = it
+                        onColorSelected(it)
+                    },
+                )
+                if (recentColors.isNotEmpty()) {
+                    Spacer(Modifier.height(20.dp))
+                    SectionTitle("Recent")
+                    Spacer(Modifier.height(8.dp))
+                    SwatchRow(
+                        colors = recentColors.take(10),
+                        currentColor = picked,
+                        size = 32.dp,
+                        onColorSelected = {
+                            picked = it
+                            onColorSelected(it)
+                        },
+                    )
+                }
+                Spacer(Modifier.height(20.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(Modifier.height(16.dp))
             }
 
-            Spacer(Modifier.height(20.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(Modifier.height(16.dp))
-
-            for (group in PALETTE_GROUPS) {
+            items(PALETTE_GROUPS) { group ->
                 SectionTitle(group.title)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
@@ -234,23 +251,28 @@ fun ColorPickerSheet(
                     for (color in group.colors) {
                         ColorSwatch(
                             color = color,
-                            selected = color == currentColor,
+                            selected = color == picked,
                             size = 32.dp,
-                            onClick = { onColorSelected(color) },
+                            onClick = {
+                                picked = color
+                                onColorSelected(color)
+                            },
                         )
                     }
                 }
                 Spacer(Modifier.height(18.dp))
             }
 
-            Button(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Text("Done")
+            item {
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Text("Done")
+                }
             }
         }
     }
@@ -317,29 +339,40 @@ private fun ColorSwatch(
 @Composable
 private fun HsvPicker(
     color: Int,
-    onColorChange: (Int) -> Unit,
+    onPreview: (Int) -> Unit,
+    onCommit: (Int) -> Unit,
 ) {
-    val initial = remember(color) {
+    val initial = remember {
         FloatArray(3).also { android.graphics.Color.colorToHSV(color, it) }
     }
     var hue by remember { mutableFloatStateOf(initial[0]) }
     var saturation by remember { mutableFloatStateOf(initial[1]) }
     var brightness by remember { mutableFloatStateOf(initial[2]) }
+    var latestColor by remember { mutableIntStateOf(color) }
+    var lastEmitted by remember { mutableIntStateOf(color) }
 
-    // Keep the picker in sync when a swatch or the HEX field changes the colour.
+    // Keep the picker in sync when a swatch or the HEX field changes the
+    // colour, but ignore the echoes of our own preview updates.
     LaunchedEffect(color) {
+        if (color == lastEmitted) return@LaunchedEffect
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(color, hsv)
         if (hsv[1] > 0f) hue = hsv[0]
         saturation = hsv[1]
         brightness = hsv[2]
+        latestColor = color
+        lastEmitted = color
     }
 
-    fun apply(h: Float, s: Float, v: Float) {
+    fun apply(h: Float, s: Float, v: Float, commit: Boolean) {
         hue = h
         saturation = s.coerceIn(0f, 1f)
         brightness = v.coerceIn(0f, 1f)
-        onColorChange(colorFromHsv(hue, saturation, brightness))
+        val next = colorFromHsv(hue, saturation, brightness)
+        latestColor = next
+        lastEmitted = next
+        onPreview(next)
+        if (commit) onCommit(next)
     }
 
     Column {
@@ -354,6 +387,7 @@ private fun HsvPicker(
                             hue,
                             position.x / size.width,
                             1f - position.y / size.height,
+                            commit = true,
                         )
                     }
                 }
@@ -364,13 +398,17 @@ private fun HsvPicker(
                                 hue,
                                 position.x / size.width,
                                 1f - position.y / size.height,
+                                commit = false,
                             )
                         },
+                        onDragEnd = { onCommit(latestColor) },
+                        onDragCancel = { onCommit(latestColor) },
                     ) { change, _ ->
                         apply(
                             hue,
                             change.position.x / size.width,
                             1f - change.position.y / size.height,
+                            commit = false,
                         )
                         change.consume()
                     }
@@ -397,15 +435,20 @@ private fun HsvPicker(
                             (position.x / size.width * 360f).coerceIn(0f, 359.9f),
                             saturation,
                             brightness,
+                            commit = true,
                         )
                     }
                 }
                 .pointerInput(Unit) {
-                    detectDragGestures { change, _ ->
+                    detectDragGestures(
+                        onDragEnd = { onCommit(latestColor) },
+                        onDragCancel = { onCommit(latestColor) },
+                    ) { change, _ ->
                         apply(
                             (change.position.x / size.width * 360f).coerceIn(0f, 359.9f),
                             saturation,
                             brightness,
+                            commit = false,
                         )
                         change.consume()
                     }

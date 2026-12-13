@@ -66,9 +66,15 @@ fun FloatingToolbar(
     if (collapsed) return
 
     val faded = state.isActivelyDrawing
+    // The fade-in is delayed: handwriting is a stream of short strokes, and
+    // restoring the toolbar between each one made it visibly pulse.
     val toolbarAlpha by animateFloatAsState(
         targetValue = if (faded) 0.15f else 1f,
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = if (faded) {
+            tween(durationMillis = 80)
+        } else {
+            tween(durationMillis = 180, delayMillis = 650)
+        },
         label = "toolbarAlpha",
     )
     val interactive = !faded

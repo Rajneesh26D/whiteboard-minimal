@@ -32,7 +32,7 @@ import kotlin.math.max
  * Ultra low-latency drawing surface.
  *
  * Rendering is a two layer pipeline: finished actions live on a viewport-sized
- * transparent [committedBitmap]; the finger currently down only ever draws one
+ * pair of cached viewport tiles; the finger currently down only ever draws one
  * active path on top. That keeps the per-frame cost independent of how many
  * strokes the page contains.
  *
@@ -71,8 +71,17 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     private var contentMaxY: Float = 0f
     private var scrollOffsetY: Float = 0f
 
-    private var committedBitmap: Bitmap? = null
-    private var committedCanvas: Canvas? = null
+    // The committed layer is a pair of viewport-sized tiles covering two
+    // screens. Baking a stroke touches one tile (one texture upload), while
+    // scrolling shifts tiles and only rasterises the newly exposed one.
+    private val tileBitmaps = arrayOfNulls<Bitmap>(TILE_COUNT)
+    private val tileCanvases = arrayOfNulls<Canvas>(TILE_COUNT)
+    private var tileWidth = 0
+    private var tileHeight = 0
+    private var cacheTopWorldY = 0f
+    private var lastCacheScrollY = 0f
+
+    private var contentDeepestY = 0f
 
     // -------------------------------------------------------------- callbacks
 
@@ -145,20 +154,21 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     // ------------------------------------------------------------- public API
 
     fun setActions(newActions: List<CanvasAction>) {
-        if (newActions == renderedActions) {
-            actions = newActions
-            return
-        }
+        // Reference identity is the only comparison here: the ViewModel always
+        // emits a new list for a real change, so a deep equals() over every
+        // point on every recomposition is wasted main-thread work.
+        if (newActions === renderedActions) return
         val appended = lastBakedActionId != null &&
             newActions.size == renderedActions.size + 1 &&
-            newActions.last().id == lastBakedActionId &&
-            newActions.subList(0, renderedActions.size) == renderedActions
+            newActions.last().id == lastBakedActionId
         actions = newActions
         renderedActions = newActions
         lastBakedActionId = null
-        updateContentBounds()
-        if (!appended) {
-            redrawCommittedBitmap()
+        if (appended) {
+            extendContentBounds(actions.last().maxY)
+        } else {
+            recomputeContentBounds()
+            renderAllTiles(scrollOffsetY + height / 2f)
         }
         invalidate()
         notifyScrollChanged()
@@ -168,7 +178,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         if (canvasTheme == theme) return
         canvasTheme = theme
         // Adaptive monochrome strokes change colour together with the page.
-        redrawCommittedBitmap()
+        renderAllTiles(scrollOffsetY + height / 2f)
         invalidate()
     }
 
@@ -209,12 +219,24 @@ class WhiteboardCanvasView @JvmOverloads constructor(
 
     // --------------------------------------------------------------- geometry
 
-    private fun updateContentBounds() {
+    private fun recomputeContentBounds() {
         var deepest = 0f
         for (action in actions) {
             if (action.maxY > deepest) deepest = action.maxY
         }
-        contentMaxY = max(height.toFloat(), deepest + height)
+        contentDeepestY = deepest
+        applyContentBounds()
+    }
+
+    private fun extendContentBounds(actionMaxY: Float) {
+        if (actionMaxY > contentDeepestY) {
+            contentDeepestY = actionMaxY
+            applyContentBounds()
+        }
+    }
+
+    private fun applyContentBounds() {
+        contentMaxY = max(height.toFloat(), contentDeepestY + height)
         contentMaxY = max(contentMaxY, scrollOffsetY + height)
     }
 
@@ -228,7 +250,9 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         // Keep a full viewport of workspace below the current position so the
         // page can always grow downward without hitting a hard bottom.
         contentMaxY = max(contentMaxY, target + height)
-        redrawCommittedBitmap()
+        // Scrolling is a pure blit while the cached window still covers the
+        // viewport; only crossing its edge re-rasterises the visible strokes.
+        ensureCacheCoversViewport()
         invalidate()
         notifyScrollChanged()
     }
@@ -251,22 +275,96 @@ class WhiteboardCanvasView @JvmOverloads constructor(
 
     private fun ensureBitmaps(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
-        val existing = committedBitmap
-        if (existing != null && existing.width == width && existing.height == height) return
-        existing?.recycle()
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        committedBitmap = bitmap
-        committedCanvas = Canvas(bitmap)
+        if (width == tileWidth && height == tileHeight && tileBitmaps[0] != null) return
+        for (i in 0 until TILE_COUNT) {
+            tileBitmaps[i]?.recycle()
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            tileBitmaps[i] = bitmap
+            tileCanvases[i] = Canvas(bitmap)
+        }
+        tileWidth = width
+        tileHeight = height
     }
 
-    private fun redrawCommittedBitmap() {
-        val canvas = committedCanvas ?: return
+    private fun tileTop(index: Int): Float = cacheTopWorldY + index * tileHeight
+
+    /** True when the tile window already contains the whole visible viewport. */
+    private fun cacheCoversViewport(): Boolean {
+        if (tileBitmaps[0] == null || tileHeight <= 0) return false
+        return scrollOffsetY >= cacheTopWorldY &&
+            scrollOffsetY + height <= cacheTopWorldY + tileHeight * TILE_COUNT
+    }
+
+    private fun ensureCacheCoversViewport() {
+        if (height <= 0 || tileBitmaps[0] == null) return
+        var guard = 0
+        while (!cacheCoversViewport() && guard++ < TILE_COUNT) {
+            val top = cacheTopWorldY
+            val bottom = top + tileHeight * TILE_COUNT
+            when {
+                scrollOffsetY >= top + tileHeight -> shiftTilesDown()
+                scrollOffsetY + height <= top -> shiftTilesUp()
+                else -> {
+                    val lead = if (scrollOffsetY >= lastCacheScrollY) 0.75f else 0.25f
+                    renderAllTiles(scrollOffsetY + height * lead)
+                    return
+                }
+            }
+        }
+        if (!cacheCoversViewport()) renderAllTiles(scrollOffsetY + height / 2f)
+    }
+
+    private fun shiftTilesDown() {
+        val recycled = tileBitmaps[0]
+        tileBitmaps[0] = tileBitmaps[1]
+        tileCanvases[0] = tileCanvases[1]
+        cacheTopWorldY += tileHeight
+        val reused = recycled?.takeIf { it.width == tileWidth && it.height == tileHeight }
+        if (reused == null) {
+            val bitmap = Bitmap.createBitmap(tileWidth, tileHeight, Bitmap.Config.ARGB_8888)
+            tileBitmaps[1] = bitmap
+            tileCanvases[1] = Canvas(bitmap)
+        } else {
+            tileBitmaps[1] = reused
+            tileCanvases[1] = Canvas(reused)
+        }
+        renderTile(1)
+        lastCacheScrollY = scrollOffsetY
+    }
+
+    private fun shiftTilesUp() {
+        val recycled = tileBitmaps[1]
+        tileBitmaps[1] = tileBitmaps[0]
+        tileCanvases[1] = tileCanvases[0]
+        cacheTopWorldY = (cacheTopWorldY - tileHeight).coerceAtLeast(0f)
+        val reused = recycled?.takeIf { it.width == tileWidth && it.height == tileHeight }
+        if (reused == null) {
+            val bitmap = Bitmap.createBitmap(tileWidth, tileHeight, Bitmap.Config.ARGB_8888)
+            tileBitmaps[0] = bitmap
+            tileCanvases[0] = Canvas(bitmap)
+        } else {
+            tileBitmaps[0] = reused
+            tileCanvases[0] = Canvas(reused)
+        }
+        renderTile(0)
+        lastCacheScrollY = scrollOffsetY
+    }
+
+    private fun renderAllTiles(centerWorldY: Float) {
+        if (tileHeight <= 0) return
+        cacheTopWorldY = (centerWorldY - tileHeight).coerceAtLeast(0f)
+        lastCacheScrollY = scrollOffsetY
+        for (i in 0 until TILE_COUNT) renderTile(i)
+    }
+
+    private fun renderTile(index: Int) {
+        val canvas = tileCanvases[index] ?: return
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         if (actions.isEmpty()) return
-        val top = scrollOffsetY
-        val bottom = scrollOffsetY + height
+        val top = tileTop(index)
+        val bottom = top + tileHeight
         canvas.save()
-        canvas.translate(0f, -scrollOffsetY)
+        canvas.translate(0f, -top)
         for (action in actions) {
             if (action.maxY < top || action.minY > bottom) continue
             when (action) {
@@ -275,6 +373,10 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             }
         }
         canvas.restore()
+    }
+
+    private fun redrawCommittedBitmap() {
+        renderAllTiles(scrollOffsetY + height / 2f)
     }
 
     private fun drawPenStroke(canvas: Canvas, stroke: CanvasAction.PenStroke) {
@@ -322,11 +424,15 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     }
 
     private fun bakePenStroke(stroke: CanvasAction.PenStroke) {
-        val canvas = committedCanvas ?: return
-        canvas.save()
-        canvas.translate(0f, -scrollOffsetY)
-        drawPenStroke(canvas, stroke)
-        canvas.restore()
+        for (i in 0 until TILE_COUNT) {
+            val canvas = tileCanvases[i] ?: continue
+            val top = tileTop(i)
+            if (stroke.maxY < top || stroke.minY > top + tileHeight) continue
+            canvas.save()
+            canvas.translate(0f, -top)
+            drawPenStroke(canvas, stroke)
+            canvas.restore()
+        }
     }
 
     // ------------------------------------------------------------------ draw
@@ -334,7 +440,11 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.drawColor(if (canvasTheme == CanvasTheme.BLACK) Color.BLACK else Color.WHITE)
-        committedBitmap?.let { canvas.drawBitmap(it, 0f, 0f, bitmapPaint) }
+        ensureCacheCoversViewport()
+        for (i in 0 until TILE_COUNT) {
+            val bitmap = tileBitmaps[i] ?: continue
+            canvas.drawBitmap(bitmap, 0f, tileTop(i) - scrollOffsetY, bitmapPaint)
+        }
 
         when (gesture) {
             Gesture.PEN -> drawActivePen(canvas)
@@ -539,22 +649,26 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     }
 
     private fun eraseDotOnBitmap(worldX: Float, worldY: Float) {
-        val canvas = committedCanvas ?: return
-        canvas.save()
-        canvas.translate(0f, -scrollOffsetY)
-        canvas.drawCircle(worldX, worldY, eraserWidthPx / 2f, eraseDotPaint)
-        canvas.restore()
+        for (i in 0 until TILE_COUNT) {
+            val canvas = tileCanvases[i] ?: continue
+            canvas.save()
+            canvas.translate(0f, -tileTop(i))
+            canvas.drawCircle(worldX, worldY, eraserWidthPx / 2f, eraseDotPaint)
+            canvas.restore()
+        }
     }
 
     private fun eraseTo(screenX: Float, screenY: Float) {
         val worldY = screenY + scrollOffsetY
         val last = activePoints.last()
-        val canvas = committedCanvas ?: return
-        canvas.save()
-        canvas.translate(0f, -scrollOffsetY)
-        erasePaint.strokeWidth = eraserWidthPx
-        canvas.drawLine(last.x, last.y, screenX, worldY, erasePaint)
-        canvas.restore()
+        for (i in 0 until TILE_COUNT) {
+            val canvas = tileCanvases[i] ?: continue
+            canvas.save()
+            canvas.translate(0f, -tileTop(i))
+            erasePaint.strokeWidth = eraserWidthPx
+            canvas.drawLine(last.x, last.y, screenX, worldY, erasePaint)
+            canvas.restore()
+        }
         activePoints.add(PointFData(screenX, worldY))
     }
 
@@ -741,8 +855,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         ensureBitmaps(w, h)
-        contentMaxY = max(contentMaxY, h.toFloat())
-        contentMaxY = max(contentMaxY, scrollOffsetY + h)
+        applyContentBounds()
         redrawCommittedBitmap()
         notifyScrollChanged()
     }
@@ -751,13 +864,16 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         scroller.forceFinished(true)
         scrollVelocityTracker?.recycle()
         scrollVelocityTracker = null
-        committedBitmap?.recycle()
-        committedBitmap = null
-        committedCanvas = null
+        for (i in 0 until TILE_COUNT) {
+            tileBitmaps[i]?.recycle()
+            tileBitmaps[i] = null
+            tileCanvases[i] = null
+        }
         super.onDetachedFromWindow()
     }
 
     private companion object {
         const val MULTI_TOUCH_GUARD_MS = 80L
+        const val TILE_COUNT = 2
     }
 }
