@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
@@ -53,6 +54,7 @@ fun EdgeScrollBar(
     ) {
         val trackHeightDp = maxHeight
         val thumbHeightDp = maxOf(44.dp, trackHeightDp * visibleFraction.coerceIn(0.04f, 1f))
+        val latestVisibleFraction = rememberUpdatedState(visibleFraction)
         val trackPx = with(density) { trackHeightDp.toPx() }
         val thumbPx = with(density) { thumbHeightDp.toPx() }
         val travelPx = (trackPx - thumbPx).coerceAtLeast(1f)
@@ -64,22 +66,33 @@ fun EdgeScrollBar(
                 .then(
                     if (interactive) {
                         Modifier
-                            .pointerInput(trackPx, thumbPx) {
+                            .pointerInput(trackPx) {
                                 detectTapGestures { position ->
-                                    val top = (position.y - thumbPx / 2f).coerceIn(0f, travelPx)
-                                    onScrollToFraction(top / travelPx)
+                                    val thumb = maxOf(
+                                        44.dp,
+                                        trackHeightDp * latestVisibleFraction.value.coerceIn(0.04f, 1f),
+                                    ).toPx()
+                                    val travel = (trackPx - thumb).coerceAtLeast(1f)
+                                    val top = (position.y - thumb / 2f).coerceIn(0f, travel)
+                                    onScrollToFraction(top / travel)
                                 }
                             }
-                            .pointerInput(trackPx, thumbPx) {
-                                var dragTop = thumbTop
+                            .pointerInput(trackPx) {
+                                var travel = 1f
+                                var dragTop = 0f
                                 detectDragGestures(
                                     onDragStart = { position ->
-                                        dragTop = (position.y - thumbPx / 2f).coerceIn(0f, travelPx)
-                                        onScrollToFraction(dragTop / travelPx)
+                                        val thumb = maxOf(
+                                            44.dp,
+                                            trackHeightDp * latestVisibleFraction.value.coerceIn(0.04f, 1f),
+                                        ).toPx()
+                                        travel = (trackPx - thumb).coerceAtLeast(1f)
+                                        dragTop = (position.y - thumb / 2f).coerceIn(0f, travel)
+                                        onScrollToFraction(dragTop / travel)
                                     },
                                 ) { change, dragAmount ->
-                                    dragTop = (dragTop + dragAmount.y).coerceIn(0f, travelPx)
-                                    onScrollToFraction(dragTop / travelPx)
+                                    dragTop = (dragTop + dragAmount.y).coerceIn(0f, travel)
+                                    onScrollToFraction(dragTop / travel)
                                     change.consume()
                                 }
                             }

@@ -2,6 +2,8 @@ package com.whiteboard.minimal.data
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -27,11 +29,19 @@ class CanvasRepository(context: Context) {
     private val stateFile: File
         get() = File(appContext.filesDir, FILE_NAME)
 
+    private val saveMutex = Mutex()
+
     suspend fun load(): SavedCanvasState = withContext(Dispatchers.IO) {
         readFile(stateFile) ?: readFile(backupFile) ?: SavedCanvasState()
     }
 
     suspend fun save(state: SavedCanvasState) = withContext(Dispatchers.IO) {
+        saveMutex.withLock {
+            writeState(state)
+        }
+    }
+
+    private fun writeState(state: SavedCanvasState) {
         val dir = appContext.filesDir
         if (!dir.exists()) dir.mkdirs()
         val target = stateFile

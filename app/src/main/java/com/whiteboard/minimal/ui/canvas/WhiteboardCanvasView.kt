@@ -382,6 +382,9 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             MotionEvent.ACTION_DOWN -> {
                 requestUnbufferedDispatch(event)
                 scroller.forceFinished(true)
+                isScrolling = false
+                scrollVelocityTracker?.recycle()
+                scrollVelocityTracker = null
                 downX = event.x
                 downY = event.y
                 downTimeMs = event.eventTime
@@ -426,6 +429,13 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             MotionEvent.ACTION_POINTER_UP -> {
                 if (isScrolling) {
                     lastFocusY = averageFocusYExcluding(event, event.actionIndex)
+                } else if (gesture != Gesture.NONE &&
+                    event.getPointerId(event.actionIndex) == activePointerId
+                ) {
+                    // The drawing finger left while another finger is still
+                    // down: finish the stroke at that finger instead of
+                    // jumping to the remaining pointer.
+                    finishGestureAt(event.getX(event.actionIndex), event.getY(event.actionIndex))
                 }
             }
 
@@ -578,14 +588,18 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     }
 
     private fun endGesture(event: MotionEvent) {
-        lastScreenX = event.x
-        lastScreenY = event.y
-        if (gesture == Gesture.PEN) {
-            addPenPoint(event.x, event.y)
-        }
+        finishGestureAt(event.x, event.y)
+    }
+
+    private fun finishGestureAt(screenX: Float, screenY: Float) {
+        lastScreenX = screenX
+        lastScreenY = screenY
         when (gesture) {
-            Gesture.PEN -> finishPenStroke()
-            Gesture.FREE_ERASE -> finishFreeErase(event)
+            Gesture.PEN -> {
+                addPenPoint(screenX, screenY)
+                finishPenStroke()
+            }
+            Gesture.FREE_ERASE -> finishFreeErase(screenX, screenY)
             Gesture.LINE_ERASE -> Unit
             Gesture.NONE -> Unit
         }
@@ -618,9 +632,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         onPenStrokeCommitted?.invoke(stroke)
     }
 
-    private fun finishFreeErase(event: MotionEvent) {
-        val screenX = event.x
-        val screenY = event.y
+    private fun finishFreeErase(screenX: Float, screenY: Float) {
         val worldY = screenY + scrollOffsetY
         val last = activePoints.lastOrNull()
         if (last != null && (abs(last.x - screenX) > 0.01f || abs(last.y - worldY) > 0.01f)) {
