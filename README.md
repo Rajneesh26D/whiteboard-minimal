@@ -20,6 +20,7 @@ A zero-lag, minimalist Android whiteboard: one smooth pen, a huge colour studio,
 - **Adaptive black & white** — pure black ink on the white page and pure white ink on the black page follow the theme; chromatic colours keep their exact ARGB values. System bar icons switch with the theme.
 - **Maximised drawing space** — compact pill toolbar, one-tap collapse to a 36 dp translucent handle, and the toolbar fades to 15% and stops intercepting touches while you draw.
 - **Screen stays awake** — the window keeps the display on while the board is open and releases it in the background.
+- **Top quick bar** — pen, eraser (with a free/line mode menu), undo and redo stay pinned to the top edge, so the tool you need is always one tap away. The eraser remembers whether you last used the Free or Line eraser.
 
 ## Architecture
 

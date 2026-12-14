@@ -1,6 +1,8 @@
 package com.whiteboard.minimal
 
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -18,12 +20,14 @@ class MainActivityTest {
     @Test
     fun toolbar_startsVisibleWithAllCoreActions() {
         rule.onNodeWithContentDescription("Drawing toolbar").assertExists()
+        rule.onNodeWithContentDescription("Quick tools").assertExists()
         rule.onNodeWithContentDescription("Pen").assertExists()
         rule.onNodeWithContentDescription("Thickness").assertExists()
         rule.onNodeWithContentDescription("Color").assertExists()
         rule.onNodeWithContentDescription("Eraser").assertExists()
-        rule.onNodeWithContentDescription("Undo").assertExists()
-        rule.onNodeWithContentDescription("Redo").assertExists()
+        // Undo/redo now appear in both the top quick bar and the bottom pill.
+        rule.onAllNodesWithContentDescription("Undo").onFirst().assertExists()
+        rule.onAllNodesWithContentDescription("Redo").onFirst().assertExists()
         rule.onNodeWithContentDescription("Switch theme").assertExists()
         rule.onNodeWithContentDescription("Hide toolbar").assertExists()
     }

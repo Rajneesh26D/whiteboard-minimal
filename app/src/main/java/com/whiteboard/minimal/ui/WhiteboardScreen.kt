@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -38,7 +39,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.whiteboard.minimal.data.CanvasTheme
-import com.whiteboard.minimal.data.ToolMode
 import com.whiteboard.minimal.ui.canvas.WhiteboardCanvasView
 import com.whiteboard.minimal.ui.components.CollapsedToolbarHandle
 import com.whiteboard.minimal.ui.components.ColorPickerSheet
@@ -46,6 +46,7 @@ import com.whiteboard.minimal.ui.components.EdgeScrollBar
 import com.whiteboard.minimal.ui.components.EraserModePopover
 import com.whiteboard.minimal.ui.components.FloatingToolbar
 import com.whiteboard.minimal.ui.components.ThicknessPopover
+import com.whiteboard.minimal.ui.components.TopToolBar
 import com.whiteboard.minimal.viewmodel.WhiteboardViewModel
 import kotlinx.coroutines.delay
 
@@ -111,6 +112,36 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
             modifier = Modifier.fillMaxSize(),
         )
 
+        TopToolBar(
+            state = state,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 8.dp),
+            onPenClick = {
+                closePopovers(
+                    onThickness = { showThickness = false },
+                    onEraser = { showEraserModes = false },
+                    onColor = { showColorSheet = false },
+                )
+                viewModel.selectPen()
+            },
+            onEraserClick = {
+                showThickness = false
+                showEraserModes = false
+                showColorSheet = false
+                // Bring back whichever eraser was used last, not always Free.
+                viewModel.selectEraser()
+            },
+            onSelectFreeEraser = { viewModel.selectFreeEraser() },
+            onSelectLineEraser = { viewModel.selectLineEraser() },
+            onUndo = {
+                viewModel.undo()
+                showUndoBar = false
+            },
+            onRedo = { viewModel.redo() },
+        )
+
         ScrollBarLayer(
             scrollInfo = scrollInfo,
             interactive = !state.isActivelyDrawing && !showColorSheet &&
@@ -160,7 +191,8 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
                 onEraserClick = {
                     showThickness = false
                     showColorSheet = false
-                    if (state.tool == ToolMode.PEN) viewModel.selectFreeEraser()
+                    // Restore the remembered eraser mode (free or line).
+                    viewModel.selectEraser()
                     // Always surface the mode chooser so the whole-stroke Line
                     // eraser is one tap away, not hidden behind a second tap.
                     showEraserModes = !showEraserModes
@@ -219,7 +251,7 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
                     onPenWidthChange = viewModel::setPenWidth,
                     onEraserWidthChange = viewModel::setEraserWidth,
                     onSelectPen = viewModel::selectPen,
-                    onSelectEraser = viewModel::selectFreeEraser,
+                    onSelectEraser = viewModel::selectEraser,
                 )
             }
         }

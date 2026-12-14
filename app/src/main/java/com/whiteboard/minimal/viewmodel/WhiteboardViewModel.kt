@@ -24,6 +24,7 @@ data class WhiteboardUiState(
     val actions: List<CanvasAction> = emptyList(),
     val theme: CanvasTheme = CanvasTheme.WHITE,
     val tool: ToolMode = ToolMode.PEN,
+    val lastEraser: ToolMode = ToolMode.FREE_ERASER,
     val colorArgb: Int = ARGB_BLACK,
     val penWidthDp: Float = DEFAULT_PEN_WIDTH_DP,
     val eraserWidthDp: Float = DEFAULT_ERASER_WIDTH_DP,
@@ -92,8 +93,20 @@ class WhiteboardViewModel(application: Application) : AndroidViewModel(applicati
     // ---------------------------------------------------------------- tools
 
     fun selectTool(tool: ToolMode) {
-        if (_uiState.value.tool != tool) {
-            _uiState.update { it.copy(tool = tool, isActivelyDrawing = false) }
+        if (_uiState.value.tool == tool) {
+            if (_uiState.value.isActivelyDrawing) {
+                _uiState.update { it.copy(isActivelyDrawing = false) }
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                tool = tool,
+                // Remember which eraser was used last so the eraser button and
+                // the long-press flip always bring back that same mode.
+                lastEraser = if (tool != ToolMode.PEN) tool else it.lastEraser,
+                isActivelyDrawing = false,
+            )
         }
     }
 
@@ -103,10 +116,17 @@ class WhiteboardViewModel(application: Application) : AndroidViewModel(applicati
 
     fun selectLineEraser() = selectTool(ToolMode.LINE_ERASER)
 
-    /** Long-press on the canvas flips between writing and the free eraser. */
+    /** Opens whichever eraser mode the user picked last (free or line). */
+    fun selectEraser() = selectTool(_uiState.value.lastEraser)
+
+    /** Long-press on the canvas flips between writing and the last eraser. */
     fun togglePenEraser() {
         selectTool(
-            if (_uiState.value.tool == ToolMode.PEN) ToolMode.FREE_ERASER else ToolMode.PEN,
+            if (_uiState.value.tool == ToolMode.PEN) {
+                _uiState.value.lastEraser
+            } else {
+                ToolMode.PEN
+            },
         )
     }
 
