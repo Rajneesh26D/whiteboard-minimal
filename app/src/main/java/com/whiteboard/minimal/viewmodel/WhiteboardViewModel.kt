@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.whiteboard.minimal.data.ARGB_BLACK
+import com.whiteboard.minimal.data.ARGB_RED
 import com.whiteboard.minimal.data.ARGB_WHITE
 import com.whiteboard.minimal.data.CanvasAction
 import com.whiteboard.minimal.data.CanvasRepository
@@ -28,6 +29,10 @@ data class WhiteboardUiState(
     val colorArgb: Int = ARGB_BLACK,
     val penWidthDp: Float = DEFAULT_PEN_WIDTH_DP,
     val eraserWidthDp: Float = DEFAULT_ERASER_WIDTH_DP,
+    /** Two independently coloured pens: slot 0 and slot 1. */
+    val penColors: List<Int> = listOf(ARGB_BLACK, ARGB_RED),
+    val penWidths: List<Float> = listOf(DEFAULT_PEN_WIDTH_DP, DEFAULT_PEN_WIDTH_DP),
+    val activePen: Int = 0,
     val recentColors: List<Int> = emptyList(),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -35,7 +40,9 @@ data class WhiteboardUiState(
     val isLoading: Boolean = true,
 ) {
     val hasContent: Boolean get() = actions.isNotEmpty()
-    val isEraser: Boolean get() = tool != ToolMode.PEN
+    val isEraser: Boolean
+        get() = tool == ToolMode.FREE_ERASER || tool == ToolMode.LINE_ERASER
+    val isGlowText: Boolean get() = tool == ToolMode.GLOW_TEXT
 
     companion object {
         const val DEFAULT_PEN_WIDTH_DP = 3f
@@ -74,12 +81,35 @@ class WhiteboardViewModel(application: Application) : AndroidViewModel(applicati
             undoStack.clear()
             redoStack.clear()
             _uiState.update { current ->
+                // Older saves have no pen slots: seed them with the theme's
+                // monochrome ink plus a red second pen.
+                val colors = if (saved.penColors.size >= 2) {
+                    saved.penColors.take(2)
+                } else {
+                    listOf(
+                        adaptColorToTheme(ARGB_BLACK, CanvasTheme.WHITE, saved.theme),
+                        ARGB_RED,
+                    )
+                }
+                val widths = if (saved.penWidths.size >= 2) {
+                    saved.penWidths.take(2)
+                } else {
+                    listOf(
+                        WhiteboardUiState.DEFAULT_PEN_WIDTH_DP,
+                        WhiteboardUiState.DEFAULT_PEN_WIDTH_DP,
+                    )
+                }
+                val active = saved.activePen.coerceIn(0, 1)
                 current.copy(
                     // If the user already drew something while loading finished,
                     // keep it after the restored actions instead of dropping it.
                     actions = saved.actions + current.actions,
                     theme = saved.theme,
-                    colorArgb = if (saved.theme == CanvasTheme.BLACK) ARGB_WHITE else ARGB_BLACK,
+                    penColors = colors,
+                    penWidths = widths,
+                    activePen = active,
+                    colorArgb = colors[active],
+                    penWidthDp = widths[active],
                     recentColors = saved.recentColors.take(WhiteboardUiState.MAX_RECENT_COLORS),
                     canUndo = false,
                     canRedo = false,
@@ -100,11 +130,12 @@ class WhiteboardViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         _uiState.update {
+            val selectsEraser = tool == ToolMode.FREE_ERASER || tool == ToolMode.LINE_ERASER
             it.copy(
                 tool = tool,
-                // Remember which eraser was used last so the eraser button and
-                // the long-press flip always bring back that same mode.
-                lastEraser = if (tool != ToolMode.PEN) tool else it.lastEraser,
+                // Remember which eraser was used last so the eraser button
+                // always brings back that same mode.
+                lastEraser = if (selectsEraser) tool else it.lastEraser,
                 isActivelyDrawing = false,
             )
         }
@@ -116,28 +147,59 @@ class WhiteboardViewModel(application: Application) : AndroidViewModel(applicati
 
     fun selectLineEraser() = selectTool(ToolMode.LINE_ERASER)
 
+    fun selectGlowText() = selectTool(ToolMode.GLOW_TEXT)
+
+    /** Switches between the two independently coloured pens. */
+    fun selectPenSlot(index: Int) {
+        val target = index.coerceIn(0, 1)
+        _uiState.update { state ->
+            if (state.penColors.size < 2 || state.penWidths.size < 2) return@update state
+            val current = state.activePen.coerceIn(0, 1)
+            val colors = state.penColors.toMutableList().also { it[current] = state.colorArgb }
+            val widths = state.penWidths.toMutableList().also { it[current] = state.penWidthDp }
+            state.copy(
+                tool = ToolMode.PEN,
+                activePen = target,
+                penColors = colors,
+                penWidths = widths,
+                colorArgb = colors[target],
+                penWidthDp = widths[target],
+                isActivelyDrawing = false,
+            )
+        }
+        scheduleSave()
+    }
+
     /** Opens whichever eraser mode the user picked last (free or line). */
     fun selectEraser() = selectTool(_uiState.value.lastEraser)
 
-    /** Long-press on the canvas flips between writing and the last eraser. */
-    fun togglePenEraser() {
-        selectTool(
-            if (_uiState.value.tool == ToolMode.PEN) {
-                _uiState.value.lastEraser
-            } else {
-                ToolMode.PEN
-            },
-        )
-    }
-
     fun setColor(colorArgb: Int) {
-        _uiState.update { it.copy(colorArgb = colorArgb) }
+        _uiState.update {
+            if (it.penColors.size < 2) {
+                it.copy(colorArgb = colorArgb)
+            } else {
+                val colors = it.penColors.toMutableList().also { list ->
+                    list[it.activePen.coerceIn(0, 1)] = colorArgb
+                }
+                it.copy(colorArgb = colorArgb, penColors = colors)
+            }
+        }
+        scheduleSave()
     }
 
     fun setPenWidth(dp: Float) {
+        val width = dp.coerceIn(WhiteboardUiState.MIN_PEN_WIDTH_DP, WhiteboardUiState.MAX_PEN_WIDTH_DP)
         _uiState.update {
-            it.copy(penWidthDp = dp.coerceIn(WhiteboardUiState.MIN_PEN_WIDTH_DP, WhiteboardUiState.MAX_PEN_WIDTH_DP))
+            if (it.penWidths.size < 2) {
+                it.copy(penWidthDp = width)
+            } else {
+                val widths = it.penWidths.toMutableList().also { list ->
+                    list[it.activePen.coerceIn(0, 1)] = width
+                }
+                it.copy(penWidthDp = width, penWidths = widths)
+            }
         }
+        scheduleSave()
     }
 
     fun setEraserWidth(dp: Float) {
@@ -156,6 +218,10 @@ class WhiteboardViewModel(application: Application) : AndroidViewModel(applicati
             val newTheme = if (current.theme == CanvasTheme.WHITE) CanvasTheme.BLACK else CanvasTheme.WHITE
             current.copy(
                 theme = newTheme,
+                // Adaptive monochrome ink in both pen slots follows the page.
+                penColors = current.penColors.map {
+                    adaptColorToTheme(it, current.theme, newTheme)
+                },
                 colorArgb = adaptColorToTheme(current.colorArgb, current.theme, newTheme),
             )
         }
@@ -191,11 +257,19 @@ class WhiteboardViewModel(application: Application) : AndroidViewModel(applicati
         scheduleSave()
     }
 
-    /** Whole-stroke Line Eraser: removes every crossed pen stroke in one step. */
+    /** Adds a glowing text stamp that was created by the canvas view. */
+    fun addGlowText(text: CanvasAction.GlowText) {
+        if (text.lines.isEmpty()) return
+        pushUndo(_uiState.value.actions)
+        _uiState.update { current -> current.copy(actions = current.actions + text) }
+        scheduleSave(immediate = true)
+    }
+
+    /** Whole-stroke Line Eraser: removes every crossed stroke or text stamp. */
     fun eraseStrokes(ids: Set<String>) {
         if (ids.isEmpty()) return
         val current = _uiState.value.actions
-        val remaining = current.filterNot { it is CanvasAction.PenStroke && it.id in ids }
+        val remaining = current.filterNot { it.id in ids }
         if (remaining.size == current.size) return
         pushUndo(current)
         _uiState.update { state ->
@@ -286,6 +360,9 @@ class WhiteboardViewModel(application: Application) : AndroidViewModel(applicati
             actions = state.actions,
             theme = state.theme,
             recentColors = state.recentColors,
+            penColors = state.penColors,
+            penWidths = state.penWidths,
+            activePen = state.activePen,
         )
     }
 

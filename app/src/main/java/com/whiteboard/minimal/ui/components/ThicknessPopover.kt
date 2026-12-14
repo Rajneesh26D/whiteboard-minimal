@@ -62,7 +62,7 @@ fun ThicknessPopover(
     onSelectEraser: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val isEraser = tool != ToolMode.PEN
+    val isEraser = tool == ToolMode.FREE_ERASER || tool == ToolMode.LINE_ERASER
     val value = if (isEraser) eraserWidthDp else penWidthDp
     val min = if (isEraser) WhiteboardUiState.MIN_ERASER_WIDTH_DP else WhiteboardUiState.MIN_PEN_WIDTH_DP
     val max = if (isEraser) WhiteboardUiState.MAX_ERASER_WIDTH_DP else WhiteboardUiState.MAX_PEN_WIDTH_DP

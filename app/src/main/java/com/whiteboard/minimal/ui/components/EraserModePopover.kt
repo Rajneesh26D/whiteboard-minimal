@@ -75,7 +75,7 @@ fun EraserModePopover(
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Tip: long-press anywhere on the canvas to flip between pen and eraser.",
+                text = "Tip: the Pen and Eraser buttons at the top switch tools instantly.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                 modifier = Modifier.padding(horizontal = 4.dp),

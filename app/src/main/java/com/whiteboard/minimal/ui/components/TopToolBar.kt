@@ -2,6 +2,7 @@ package com.whiteboard.minimal.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,9 +16,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixNormal
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.DropdownMenu
@@ -44,17 +45,18 @@ import com.whiteboard.minimal.viewmodel.WhiteboardUiState
 
 /**
  * Sticky quick-access pill pinned to the top edge of the board. It keeps the
- * two tools that change most often (pen / eraser) plus undo and redo one tap
+ * two pens, pen/eraser switching, the glow-text tool, undo and redo one tap
  * away, even when the bottom toolbar is faded or collapsed.
  */
 @Composable
 fun TopToolBar(
     state: WhiteboardUiState,
     modifier: Modifier = Modifier,
-    onPenClick: () -> Unit = {},
+    onPenSlotClick: (Int) -> Unit = {},
     onEraserClick: () -> Unit = {},
     onSelectFreeEraser: () -> Unit = {},
     onSelectLineEraser: () -> Unit = {},
+    onGlowClick: () -> Unit = {},
     onUndo: () -> Unit = {},
     onRedo: () -> Unit = {},
 ) {
@@ -73,11 +75,17 @@ fun TopToolBar(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ToolChip(
-                icon = Icons.Rounded.Edit,
-                label = "Pen",
-                selected = state.tool == ToolMode.PEN,
-                onClick = onPenClick,
+            PenSlotChip(
+                index = 0,
+                colorArgb = state.penColors.getOrElse(0) { state.colorArgb },
+                selected = state.tool == ToolMode.PEN && state.activePen == 0,
+                onClick = { onPenSlotClick(0) },
+            )
+            PenSlotChip(
+                index = 1,
+                colorArgb = state.penColors.getOrElse(1) { state.colorArgb },
+                selected = state.tool == ToolMode.PEN && state.activePen == 1,
+                onClick = { onPenSlotClick(1) },
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ToolChip(
@@ -145,6 +153,14 @@ fun TopToolBar(
                 }
             }
 
+            QuickIconButton(
+                icon = Icons.Rounded.AutoAwesome,
+                contentDescription = "Glow text",
+                enabled = true,
+                selected = state.isGlowText,
+                onClick = onGlowClick,
+            )
+
             Box(
                 modifier = Modifier
                     .padding(horizontal = 3.dp)
@@ -206,11 +222,58 @@ private fun ToolChip(
 }
 
 @Composable
+private fun PenSlotChip(
+    index: Int,
+    colorArgb: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val background = if (selected) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    } else {
+        Color.Transparent
+    }
+    Row(
+        modifier = Modifier
+            .height(34.dp)
+            .clip(CircleShape)
+            .background(background)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "Pen ${index + 1}" }
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(Color(colorArgb))
+                .border(
+                    width = if (selected) 2.dp else 1.dp,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)
+                    },
+                    shape = CircleShape,
+                ),
+        )
+        Text(
+            text = "${index + 1}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (selected) 1f else 0.75f),
+        )
+    }
+}
+
+@Composable
 private fun QuickIconButton(
     icon: ImageVector,
     contentDescription: String,
     enabled: Boolean,
     onClick: () -> Unit,
+    selected: Boolean = false,
 ) {
     val tint = if (enabled) {
         MaterialTheme.colorScheme.onSurface
@@ -221,6 +284,9 @@ private fun QuickIconButton(
         modifier = Modifier
             .size(34.dp)
             .clip(CircleShape)
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+            )
             .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) {

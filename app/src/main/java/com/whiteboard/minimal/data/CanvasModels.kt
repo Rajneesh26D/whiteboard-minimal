@@ -3,8 +3,8 @@ package com.whiteboard.minimal.data
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** The three drawing tools. Keep it intentionally small and fast. */
-enum class ToolMode { PEN, FREE_ERASER, LINE_ERASER }
+/** The drawing tools. Glow Text is a separate stamp-like text tool. */
+enum class ToolMode { PEN, FREE_ERASER, LINE_ERASER, GLOW_TEXT }
 
 /** Pure white or pure black canvas. */
 enum class CanvasTheme { WHITE, BLACK }
@@ -68,6 +68,35 @@ sealed class CanvasAction {
             maxY = maxY + dy,
         )
     }
+
+    /**
+     * A glowing text stamp. The lines are pre-wrapped when the stamp is created
+     * so rendering never needs to measure or re-layout the text.
+     */
+    @Serializable
+    @SerialName("glow_text")
+    data class GlowText(
+        override val id: String,
+        val lines: List<String>,
+        val colorArgb: Int,
+        val x: Float,
+        val firstBaselineY: Float,
+        val textSizePx: Float,
+        val lineHeightPx: Float,
+        override val minX: Float,
+        override val minY: Float,
+        override val maxX: Float,
+        override val maxY: Float,
+    ) : CanvasAction() {
+        override fun translated(dx: Float, dy: Float): CanvasAction = copy(
+            x = x + dx,
+            firstBaselineY = firstBaselineY + dy,
+            minX = minX + dx,
+            minY = minY + dy,
+            maxX = maxX + dx,
+            maxY = maxY + dy,
+        )
+    }
 }
 
 /** Persisted snapshot of the whole board. */
@@ -77,10 +106,15 @@ data class SavedCanvasState(
     val actions: List<CanvasAction> = emptyList(),
     val theme: CanvasTheme = CanvasTheme.WHITE,
     val recentColors: List<Int> = emptyList(),
+    /** Colour of pen slot 1 and pen slot 2 (empty for older saves). */
+    val penColors: List<Int> = emptyList(),
+    val penWidths: List<Float> = emptyList(),
+    val activePen: Int = 0,
 )
 
 const val ARGB_BLACK: Int = 0xFF000000.toInt()
 const val ARGB_WHITE: Int = 0xFFFFFFFF.toInt()
+const val ARGB_RED: Int = 0xFFE53935.toInt()
 
 /**
  * Smart monochrome ink: pure black on white (and pure white on black) follows

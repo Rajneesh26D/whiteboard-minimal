@@ -8,12 +8,11 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.graphics.Typeface
 import android.util.AttributeSet
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
-import android.view.ViewConfiguration
 import android.widget.OverScroller
 import androidx.annotation.VisibleForTesting
 import com.whiteboard.minimal.data.ARGB_BLACK
@@ -55,7 +54,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         val contentHeight: Float,
     )
 
-    private enum class Gesture { NONE, PEN, FREE_ERASE, LINE_ERASE }
+    private enum class Gesture { NONE, PEN, FREE_ERASE, LINE_ERASE, GLOW_TEXT }
 
     // ------------------------------------------------------------------ state
 
@@ -92,7 +91,8 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     var onLineErased: ((Set<String>) -> Unit)? = null
     var onDrawingChanged: ((Boolean) -> Unit)? = null
     var onScrollChanged: ((ScrollInfo) -> Unit)? = null
-    var onLongPressToggleTool: (() -> Unit)? = null
+    /** Fired when the Glow Text tool registers a tap, in world coordinates. */
+    var onGlowTextTap: ((Float, Float) -> Unit)? = null
 
     // ----------------------------------------------------------------- paints
 
@@ -123,6 +123,12 @@ class WhiteboardCanvasView @JvmOverloads constructor(
 
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
 
+    private val glowTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.LEFT
+    }
+
     private val cursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.5f * resources.displayMetrics.density
@@ -150,9 +156,6 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     private var lastFocusY = 0f
     private var scrollVelocityTracker: VelocityTracker? = null
     private val scroller = OverScroller(context)
-
-    private var longPressTriggered = false
-    private val longPressRunnable = Runnable { handleLongPress() }
 
     private val density = resources.displayMetrics.density
     private val guardSlopPx = 12f * density
@@ -376,12 +379,17 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         canvas.translate(0f, -top)
         for (action in actions) {
             if (action.maxY < top || action.minY > bottom) continue
-            when (action) {
-                is CanvasAction.PenStroke -> drawPenStroke(canvas, action)
-                is CanvasAction.FreeEraseStroke -> drawFreeEraseStroke(canvas, action)
-            }
+            drawAction(canvas, action)
         }
         canvas.restore()
+    }
+
+    private fun drawAction(canvas: Canvas, action: CanvasAction) {
+        when (action) {
+            is CanvasAction.PenStroke -> drawPenStroke(canvas, action)
+            is CanvasAction.FreeEraseStroke -> drawFreeEraseStroke(canvas, action)
+            is CanvasAction.GlowText -> drawGlowText(canvas, action)
+        }
     }
 
     private fun redrawCommittedBitmap() {
@@ -432,14 +440,114 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Glow text is drawn as a stack of blurred copies of the text itself. The
+     * tile bitmaps are software canvases, so [Paint.setShadowLayer] gives a
+     * real gaussian halo without an extra bitmap pass.
+     */
+    private fun drawGlowText(canvas: Canvas, text: CanvasAction.GlowText) {
+        if (text.lines.isEmpty()) return
+        val paint = glowTextPaint
+        paint.textSize = text.textSizePx
+        paint.color = text.colorArgb
+        for (i in text.lines.indices) {
+            val y = text.firstBaselineY + i * text.lineHeightPx
+            paint.setShadowLayer(text.textSizePx * 0.34f, 0f, 0f, text.colorArgb)
+            canvas.drawText(text.lines[i], text.x, y, paint)
+            paint.setShadowLayer(text.textSizePx * 0.16f, 0f, 0f, text.colorArgb)
+            canvas.drawText(text.lines[i], text.x, y, paint)
+            paint.clearShadowLayer()
+            canvas.drawText(text.lines[i], text.x, y, paint)
+        }
+        paint.clearShadowLayer()
+    }
+
+    /**
+     * Creates, wraps and bakes a glow text stamp at a world-space point. Called
+     * from the screen once the user confirms the text dialog; the returned
+     * action goes straight into the ViewModel.
+     */
+    fun createGlowText(
+        rawText: String,
+        colorArgb: Int,
+        worldX: Float,
+        worldY: Float,
+    ): CanvasAction.GlowText? {
+        val clean = rawText.trim()
+        if (clean.isEmpty() || width <= 0) return null
+        val margin = GLOW_TEXT_MARGIN_DP * density
+        val textSizePx = GLOW_TEXT_SIZE_DP * density
+        val left = worldX.coerceIn(margin, (width - margin).coerceAtLeast(margin))
+        val available = (width - margin - left).coerceAtLeast(textSizePx * 3f)
+        val paint = glowTextPaint
+        paint.textSize = textSizePx
+        val lines = wrapText(clean, paint, available)
+        if (lines.isEmpty()) return null
+
+        val lineHeight = textSizePx * 1.25f
+        val firstBaseline = worldY + textSizePx
+        var widest = 0f
+        for (line in lines) widest = max(widest, paint.measureText(line))
+        val pad = textSizePx * 0.6f
+        val metrics = paint.fontMetrics
+        val action = CanvasAction.GlowText(
+            id = UUID.randomUUID().toString(),
+            lines = lines,
+            colorArgb = colorArgb,
+            x = left,
+            firstBaselineY = firstBaseline,
+            textSizePx = textSizePx,
+            lineHeightPx = lineHeight,
+            minX = left - pad,
+            minY = firstBaseline + metrics.ascent - pad,
+            maxX = left + widest + pad,
+            maxY = firstBaseline + (lines.size - 1) * lineHeight + metrics.descent + pad,
+        )
+        bakeAction(action)
+        lastBakedActionId = action.id
+        invalidate()
+        return action
+    }
+
+    /** Greedy word-wrap that also hard-breaks words longer than the width. */
+    private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> {
+        val lines = ArrayList<String>()
+        val widthArray = FloatArray(1)
+        for (paragraph in text.split('\n')) {
+            if (paragraph.isBlank()) {
+                lines.add("")
+                continue
+            }
+            var start = 0
+            while (start < paragraph.length) {
+                var count = paint.breakText(paragraph, start, paragraph.length, true, maxWidth, widthArray)
+                if (count <= 0) count = 1
+                var end = start + count
+                if (end < paragraph.length) {
+                    val space = paragraph.lastIndexOf(' ', end - 1)
+                    if (space > start) end = space
+                }
+                val line = paragraph.substring(start, end).trimEnd()
+                if (line.isNotEmpty()) lines.add(line)
+                start = end
+                while (start < paragraph.length && paragraph[start] == ' ') start++
+            }
+        }
+        return lines
+    }
+
     private fun bakePenStroke(stroke: CanvasAction.PenStroke) {
+        bakeAction(stroke)
+    }
+
+    private fun bakeAction(action: CanvasAction) {
         for (i in 0 until TILE_COUNT) {
             val canvas = tileCanvases[i] ?: continue
             val top = tileTop(i)
-            if (stroke.maxY < top || stroke.minY > top + tileHeight) continue
+            if (action.maxY < top || action.minY > top + tileHeight) continue
             canvas.save()
             canvas.translate(0f, -top)
-            drawPenStroke(canvas, stroke)
+            drawAction(canvas, action)
             canvas.restore()
         }
     }
@@ -459,7 +567,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             Gesture.PEN -> drawActivePen(canvas)
             Gesture.FREE_ERASE -> drawEraserCursor(canvas, eraserWidthPx / 2f, subtleContrastColor())
             Gesture.LINE_ERASE -> drawEraserCursor(canvas, 14f * density, lineEraseCursorColor())
-            Gesture.NONE -> Unit
+            Gesture.GLOW_TEXT, Gesture.NONE -> Unit
         }
     }
 
@@ -512,11 +620,9 @@ class WhiteboardCanvasView @JvmOverloads constructor(
                 lastScreenY = event.y
                 activePointerId = event.getPointerId(0)
                 beginGesture(event.x, event.y)
-                armLongPress()
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                disarmLongPress()
                 val canEnterScroll = !isScrolling &&
                     gesture != Gesture.NONE &&
                     event.pointerCount == 2 &&
@@ -542,7 +648,6 @@ class WhiteboardCanvasView @JvmOverloads constructor(
                             val dy = event.getY(idx) - downY
                             if (hypot(dx, dy) > guardSlopPx) {
                                 movedBeforeGuard = true
-                                disarmLongPress()
                             }
                         }
                         moveGesture(event, idx)
@@ -551,7 +656,6 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                disarmLongPress()
                 if (isScrolling) {
                     lastFocusY = averageFocusYExcluding(event, event.actionIndex)
                 } else if (gesture != Gesture.NONE &&
@@ -565,7 +669,6 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_UP -> {
-                disarmLongPress()
                 if (isScrolling) {
                     finishScroll(event)
                 } else {
@@ -574,7 +677,6 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                disarmLongPress()
                 scrollVelocityTracker?.recycle()
                 scrollVelocityTracker = null
                 isScrolling = false
@@ -585,33 +687,12 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         return true
     }
 
-    // ------------------------------------------------------------- long press
-
-    private fun armLongPress() {
-        removeCallbacks(longPressRunnable)
-        longPressTriggered = false
-        postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
-    }
-
-    private fun disarmLongPress() {
-        removeCallbacks(longPressRunnable)
-    }
-
-    private fun handleLongPress() {
-        if (longPressTriggered) return
-        if (gesture == Gesture.NONE) return
-        if (movedBeforeGuard) return
-        longPressTriggered = true
-        cancelActiveGesture()
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        onLongPressToggleTool?.invoke()
-    }
-
     private fun beginGesture(x: Float, y: Float) {
         gesture = when (toolMode) {
             ToolMode.PEN -> Gesture.PEN
             ToolMode.FREE_ERASER -> Gesture.FREE_ERASE
             ToolMode.LINE_ERASER -> Gesture.LINE_ERASE
+            ToolMode.GLOW_TEXT -> Gesture.GLOW_TEXT
         }
         activePoints.clear()
         activePath.reset()
@@ -637,7 +718,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
                 lineEraseMoved = false
             }
 
-            Gesture.NONE -> Unit
+            Gesture.GLOW_TEXT, Gesture.NONE -> Unit
         }
         onDrawingChanged?.invoke(true)
         invalidate()
@@ -674,7 +755,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
                 invalidate()
             }
 
-            Gesture.NONE -> Unit
+            Gesture.GLOW_TEXT, Gesture.NONE -> Unit
         }
     }
 
@@ -723,12 +804,19 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         if (actions.isEmpty()) return
         var hitIds: MutableSet<String>? = null
         for (action in actions) {
-            if (action !is CanvasAction.PenStroke) continue
             if (action.id in erasedThisGesture) continue
-            val hit = if (x1 == x2 && y1 == y2) {
-                StrokeHitTester.strokeHitByPoint(action, x1, y1, lineEraseTolerancePx)
-            } else {
-                StrokeHitTester.strokeHitBySegment(action, x1, y1, x2, y2, lineEraseTolerancePx)
+            val hit = when (action) {
+                is CanvasAction.PenStroke -> if (x1 == x2 && y1 == y2) {
+                    StrokeHitTester.strokeHitByPoint(action, x1, y1, lineEraseTolerancePx)
+                } else {
+                    StrokeHitTester.strokeHitBySegment(action, x1, y1, x2, y2, lineEraseTolerancePx)
+                }
+                is CanvasAction.GlowText -> segmentTouchesRect(
+                    x1, y1, x2, y2,
+                    action.minX, action.minY, action.maxX, action.maxY,
+                    lineEraseTolerancePx,
+                )
+                is CanvasAction.FreeEraseStroke -> false
             }
             if (hit) {
                 val ids = hitIds ?: HashSet<String>()
@@ -740,6 +828,40 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         erasedThisGesture.addAll(ids)
         onLineErased?.invoke(ids)
     }
+
+    private fun segmentTouchesRect(
+        x1: Float, y1: Float, x2: Float, y2: Float,
+        left: Float, top: Float, right: Float, bottom: Float,
+        tolerance: Float,
+    ): Boolean {
+        val l = left - tolerance
+        val t = top - tolerance
+        val r = right + tolerance
+        val b = bottom + tolerance
+        if (x1 in l..r && y1 in t..b) return true
+        if (x2 in l..r && y2 in t..b) return true
+        return segmentsIntersect(x1, y1, x2, y2, l, t, r, t) ||
+            segmentsIntersect(x1, y1, x2, y2, r, t, r, b) ||
+            segmentsIntersect(x1, y1, x2, y2, r, b, l, b) ||
+            segmentsIntersect(x1, y1, x2, y2, l, b, l, t)
+    }
+
+    private fun segmentsIntersect(
+        ax: Float, ay: Float, bx: Float, by: Float,
+        cx: Float, cy: Float, dx: Float, dy: Float,
+    ): Boolean {
+        val d1 = cross(cx, cy, dx, dy, ax, ay)
+        val d2 = cross(cx, cy, dx, dy, bx, by)
+        val d3 = cross(ax, ay, bx, by, cx, cy)
+        val d4 = cross(ax, ay, bx, by, dx, dy)
+        return ((d1 > 0f && d2 < 0f) || (d1 < 0f && d2 > 0f)) &&
+            ((d3 > 0f && d4 < 0f) || (d3 < 0f && d4 > 0f))
+    }
+
+    private fun cross(
+        ax: Float, ay: Float, bx: Float, by: Float,
+        px: Float, py: Float,
+    ): Float = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
 
     private fun endGesture(event: MotionEvent) {
         finishGestureAt(event.x, event.y)
@@ -765,6 +887,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
                     )
                 }
             }
+            Gesture.GLOW_TEXT -> onGlowTextTap?.invoke(screenX, screenY + scrollOffsetY)
             Gesture.NONE -> Unit
         }
         gesture = Gesture.NONE
@@ -819,7 +942,6 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     }
 
     private fun cancelActiveGesture() {
-        disarmLongPress()
         val wasFreeErase = gesture == Gesture.FREE_ERASE
         gesture = Gesture.NONE
         activePoints.clear()
@@ -912,7 +1034,6 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
-        disarmLongPress()
         scroller.forceFinished(true)
         scrollVelocityTracker?.recycle()
         scrollVelocityTracker = null
@@ -927,5 +1048,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     private companion object {
         const val MULTI_TOUCH_GUARD_MS = 80L
         const val TILE_COUNT = 2
+        const val GLOW_TEXT_SIZE_DP = 40f
+        const val GLOW_TEXT_MARGIN_DP = 20f
     }
 }

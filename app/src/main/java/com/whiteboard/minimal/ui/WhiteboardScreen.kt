@@ -45,6 +45,7 @@ import com.whiteboard.minimal.ui.components.ColorPickerSheet
 import com.whiteboard.minimal.ui.components.EdgeScrollBar
 import com.whiteboard.minimal.ui.components.EraserModePopover
 import com.whiteboard.minimal.ui.components.FloatingToolbar
+import com.whiteboard.minimal.ui.components.GlowTextDialog
 import com.whiteboard.minimal.ui.components.ThicknessPopover
 import com.whiteboard.minimal.ui.components.TopToolBar
 import com.whiteboard.minimal.viewmodel.WhiteboardViewModel
@@ -67,6 +68,8 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
     var showUndoBar by remember { mutableStateOf(false) }
     var colorSheetSeed by remember { mutableIntStateOf(state.colorArgb) }
+    // World-space tap position waiting for the glow-text composer.
+    var pendingGlow by remember { mutableStateOf<Pair<Float, Float>?>(null) }
 
     var canvasView by remember { mutableStateOf<WhiteboardCanvasView?>(null) }
     // Held as a plain State and read inside ScrollBarLayer so a scroll frame
@@ -98,7 +101,7 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
                     view.onLineErased = { ids -> viewModel.eraseStrokes(ids) }
                     view.onDrawingChanged = { active -> viewModel.setActivelyDrawing(active) }
                     view.onScrollChanged = { info -> scrollInfo.value = info }
-                    view.onLongPressToggleTool = { viewModel.togglePenEraser() }
+                    view.onGlowTextTap = { x, y -> pendingGlow = x to y }
                 }
             },
             update = { view ->
@@ -118,13 +121,13 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
                 .padding(top = 8.dp),
-            onPenClick = {
+            onPenSlotClick = { slot ->
                 closePopovers(
                     onThickness = { showThickness = false },
                     onEraser = { showEraserModes = false },
                     onColor = { showColorSheet = false },
                 )
-                viewModel.selectPen()
+                viewModel.selectPenSlot(slot)
             },
             onEraserClick = {
                 showThickness = false
@@ -135,6 +138,14 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
             },
             onSelectFreeEraser = { viewModel.selectFreeEraser() },
             onSelectLineEraser = { viewModel.selectLineEraser() },
+            onGlowClick = {
+                closePopovers(
+                    onThickness = { showThickness = false },
+                    onEraser = { showEraserModes = false },
+                    onColor = { showColorSheet = false },
+                )
+                viewModel.selectGlowText()
+            },
             onUndo = {
                 viewModel.undo()
                 showUndoBar = false
@@ -283,6 +294,17 @@ fun WhiteboardScreen(viewModel: WhiteboardViewModel) {
                 recentColors = state.recentColors,
                 onColorSelected = viewModel::setColor,
                 onDismiss = { showColorSheet = false },
+            )
+        }
+
+        pendingGlow?.let { (worldX, worldY) ->
+            GlowTextDialog(
+                onDismiss = { pendingGlow = null },
+                onConfirm = { text, colorArgb ->
+                    val action = canvasView?.createGlowText(text, colorArgb, worldX, worldY)
+                    if (action != null) viewModel.addGlowText(action)
+                    pendingGlow = null
+                },
             )
         }
 
