@@ -16,7 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixNormal
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Gesture
@@ -56,7 +55,6 @@ fun TopToolBar(
     onEraserClick: () -> Unit = {},
     onSelectFreeEraser: () -> Unit = {},
     onSelectLineEraser: () -> Unit = {},
-    onGlowClick: () -> Unit = {},
     onUndo: () -> Unit = {},
     onRedo: () -> Unit = {},
 ) {
@@ -86,6 +84,13 @@ fun TopToolBar(
                 colorArgb = state.penColors.getOrElse(1) { state.colorArgb },
                 selected = state.tool == ToolMode.PEN && state.activePen == 1,
                 onClick = { onPenSlotClick(1) },
+            )
+            PenSlotChip(
+                index = 2,
+                colorArgb = state.penColors.getOrElse(2) { state.colorArgb },
+                selected = state.isGlowPen,
+                glow = true,
+                onClick = { onPenSlotClick(2) },
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ToolChip(
@@ -153,14 +158,6 @@ fun TopToolBar(
                 }
             }
 
-            QuickIconButton(
-                icon = Icons.Rounded.AutoAwesome,
-                contentDescription = "Glow text",
-                enabled = true,
-                selected = state.isGlowText,
-                onClick = onGlowClick,
-            )
-
             Box(
                 modifier = Modifier
                     .padding(horizontal = 3.dp)
@@ -226,6 +223,7 @@ private fun PenSlotChip(
     index: Int,
     colorArgb: Int,
     selected: Boolean,
+    glow: Boolean = false,
     onClick: () -> Unit,
 ) {
     val background = if (selected) {
@@ -240,25 +238,52 @@ private fun PenSlotChip(
             .background(background)
             .clickable(onClick = onClick)
             .semantics { contentDescription = "Pen ${index + 1}" }
-            .padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+            .padding(horizontal = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(18.dp)
-                .clip(CircleShape)
-                .background(Color(colorArgb))
-                .border(
-                    width = if (selected) 2.dp else 1.dp,
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)
-                    },
-                    shape = CircleShape,
-                ),
-        )
+        if (glow) {
+            // A soft outer ring hints that this pen draws with a halo.
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color(colorArgb).copy(alpha = 0.28f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(Color(colorArgb))
+                        .border(
+                            width = if (selected) 2.dp else 1.dp,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)
+                            },
+                            shape = CircleShape,
+                        ),
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(Color(colorArgb))
+                    .border(
+                        width = if (selected) 2.dp else 1.dp,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)
+                        },
+                        shape = CircleShape,
+                    ),
+            )
+        }
         Text(
             text = "${index + 1}",
             style = MaterialTheme.typography.labelMedium,

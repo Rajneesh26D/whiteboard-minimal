@@ -3,8 +3,8 @@ package com.whiteboard.minimal.data
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** The drawing tools. Glow Text is a separate stamp-like text tool. */
-enum class ToolMode { PEN, FREE_ERASER, LINE_ERASER, GLOW_TEXT }
+/** The drawing tools: two normal pens, a glow marker pen and two erasers. */
+enum class ToolMode { PEN, FREE_ERASER, LINE_ERASER, GLOW_PEN }
 
 /** Pure white or pure black canvas. */
 enum class CanvasTheme { WHITE, BLACK }
@@ -39,6 +39,8 @@ sealed class CanvasAction {
         override val minY: Float,
         override val maxX: Float,
         override val maxY: Float,
+        /** True for the glowing marker pen; false for the two normal pens. */
+        val glow: Boolean = false,
     ) : CanvasAction() {
         override fun translated(dx: Float, dy: Float): CanvasAction = copy(
             points = points.map { PointFData(it.x + dx, it.y + dy) },
@@ -70,8 +72,8 @@ sealed class CanvasAction {
     }
 
     /**
-     * A glowing text stamp. The lines are pre-wrapped when the stamp is created
-     * so rendering never needs to measure or re-layout the text.
+     * Legacy glow-text stamp kept so boards saved by v1.5 still load and draw.
+     * New boards use the glowing marker pen ([PenStroke.glow]) instead.
      */
     @Serializable
     @SerialName("glow_text")
@@ -106,7 +108,7 @@ data class SavedCanvasState(
     val actions: List<CanvasAction> = emptyList(),
     val theme: CanvasTheme = CanvasTheme.WHITE,
     val recentColors: List<Int> = emptyList(),
-    /** Colour of pen slot 1 and pen slot 2 (empty for older saves). */
+    /** Colours of the three pens: normal pen 1, normal pen 2, glow marker. */
     val penColors: List<Int> = emptyList(),
     val penWidths: List<Float> = emptyList(),
     val activePen: Int = 0,
@@ -115,6 +117,7 @@ data class SavedCanvasState(
 const val ARGB_BLACK: Int = 0xFF000000.toInt()
 const val ARGB_WHITE: Int = 0xFFFFFFFF.toInt()
 const val ARGB_RED: Int = 0xFFE53935.toInt()
+const val ARGB_GLOW_GREEN: Int = 0xFF00E676.toInt()
 
 /**
  * Smart monochrome ink: pure black on white (and pure white on black) follows

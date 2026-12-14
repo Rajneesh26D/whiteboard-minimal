@@ -97,7 +97,7 @@ fun FloatingToolbar(
             ToolbarIconButton(
                 icon = Icons.Rounded.Edit,
                 contentDescription = "Pen",
-                selected = state.tool == ToolMode.PEN,
+                selected = state.tool == ToolMode.PEN || state.isGlowPen,
                 enabled = interactive,
                 onClick = onPenClick,
             )

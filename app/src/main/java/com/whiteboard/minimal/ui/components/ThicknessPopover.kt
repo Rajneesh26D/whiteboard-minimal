@@ -95,7 +95,7 @@ fun ThicknessPopover(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ModeChip(
                         label = "Pen",
-                        selected = tool == ToolMode.PEN,
+                        selected = !isEraser,
                         onClick = onSelectPen,
                     )
                     ModeChip(

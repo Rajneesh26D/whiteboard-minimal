@@ -23,7 +23,7 @@ class MainActivityTest {
         rule.onNodeWithContentDescription("Quick tools").assertExists()
         rule.onNodeWithContentDescription("Pen 1").assertExists()
         rule.onNodeWithContentDescription("Pen 2").assertExists()
-        rule.onNodeWithContentDescription("Glow text").assertExists()
+        rule.onNodeWithContentDescription("Pen 3").assertExists()
         rule.onNodeWithContentDescription("Pen").assertExists()
         rule.onNodeWithContentDescription("Thickness").assertExists()
         rule.onNodeWithContentDescription("Color").assertExists()

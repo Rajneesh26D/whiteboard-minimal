@@ -54,7 +54,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         val contentHeight: Float,
     )
 
-    private enum class Gesture { NONE, PEN, FREE_ERASE, LINE_ERASE, GLOW_TEXT }
+    private enum class Gesture { NONE, PEN, FREE_ERASE, LINE_ERASE }
 
     // ------------------------------------------------------------------ state
 
@@ -91,8 +91,6 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     var onLineErased: ((Set<String>) -> Unit)? = null
     var onDrawingChanged: ((Boolean) -> Unit)? = null
     var onScrollChanged: ((ScrollInfo) -> Unit)? = null
-    /** Fired when the Glow Text tool registers a tap, in world coordinates. */
-    var onGlowTextTap: ((Float, Float) -> Unit)? = null
 
     // ----------------------------------------------------------------- paints
 
@@ -104,6 +102,19 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     }
 
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        isDither = true
+    }
+
+    /** Layered, hardware-acceleration-safe halo for the glow marker. */
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        isDither = true
+    }
+
+    private val glowDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         isDither = true
     }
@@ -145,6 +156,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     private var downY = 0f
     private var downTimeMs = 0L
     private var movedBeforeGuard = false
+    private var activeStrokeIsGlow = false
     private var lastScreenX = 0f
     private var lastScreenY = 0f
     private var lineEraseLastWorldX = 0f
@@ -400,6 +412,10 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         val points = stroke.points
         if (points.isEmpty()) return
         val color = resolveStrokeColor(stroke, canvasTheme)
+        if (stroke.glow) {
+            drawGlowStroke(canvas, points, stroke.strokeWidthPx, color)
+            return
+        }
         if (points.size == 1) {
             dotPaint.color = color
             canvas.drawCircle(points[0].x, points[0].y, stroke.strokeWidthPx / 2f, dotPaint)
@@ -408,6 +424,67 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         penPaint.color = color
         penPaint.strokeWidth = stroke.strokeWidthPx
         canvas.drawPath(buildStrokePath(points), penPaint)
+    }
+
+    private fun drawGlowStroke(
+        canvas: Canvas,
+        points: List<PointFData>,
+        width: Float,
+        color: Int,
+    ) {
+        if (points.isEmpty()) return
+        val alpha = Color.alpha(color)
+        if (alpha <= 0) return
+        val rgb = color and 0x00FFFFFF
+        if (points.size == 1) {
+            drawGlowCircle(canvas, points[0].x, points[0].y, width / 2f, rgb, alpha)
+            return
+        }
+        drawGlowPath(canvas, buildStrokePath(points), width, rgb, alpha)
+    }
+
+    /**
+     * Four stacked strokes fake a neon halo. Unlike BlurMaskFilter or
+     * setShadowLayer this renders identically on the software tile canvases and
+     * on the hardware-accelerated view canvas used for the live stroke.
+     */
+    private fun drawGlowPath(canvas: Canvas, path: Path, width: Float, rgb: Int, alpha: Int) {
+        glowPaint.strokeWidth = width * 2.6f
+        glowPaint.color = (scaledAlpha(alpha, 0.16f) shl 24) or rgb
+        canvas.drawPath(path, glowPaint)
+        glowPaint.strokeWidth = width * 1.7f
+        glowPaint.color = (scaledAlpha(alpha, 0.38f) shl 24) or rgb
+        canvas.drawPath(path, glowPaint)
+        glowPaint.strokeWidth = width
+        glowPaint.color = (alpha shl 24) or rgb
+        canvas.drawPath(path, glowPaint)
+        glowPaint.strokeWidth = width * 0.42f
+        glowPaint.color = (alpha shl 24) or lightenColor(rgb)
+        canvas.drawPath(path, glowPaint)
+    }
+
+    private fun drawGlowCircle(canvas: Canvas, cx: Float, cy: Float, radius: Float, rgb: Int, alpha: Int) {
+        glowDotPaint.color = (scaledAlpha(alpha, 0.16f) shl 24) or rgb
+        canvas.drawCircle(cx, cy, radius * 2.1f, glowDotPaint)
+        glowDotPaint.color = (scaledAlpha(alpha, 0.38f) shl 24) or rgb
+        canvas.drawCircle(cx, cy, radius * 1.45f, glowDotPaint)
+        glowDotPaint.color = (alpha shl 24) or rgb
+        canvas.drawCircle(cx, cy, radius, glowDotPaint)
+        glowDotPaint.color = (alpha shl 24) or lightenColor(rgb)
+        canvas.drawCircle(cx, cy, radius * 0.42f, glowDotPaint)
+    }
+
+    private fun scaledAlpha(alpha: Int, scale: Float): Int =
+        (alpha * scale).toInt().coerceIn(0, 255)
+
+    private fun lightenColor(rgb: Int): Int {
+        val r = (rgb shr 16) and 0xFF
+        val g = (rgb shr 8) and 0xFF
+        val b = rgb and 0xFF
+        val nr = r + ((255 - r) * 0.45f).toInt()
+        val ng = g + ((255 - g) * 0.45f).toInt()
+        val nb = b + ((255 - b) * 0.45f).toInt()
+        return (nr shl 16) or (ng shl 8) or nb
     }
 
     private fun buildStrokePath(points: List<PointFData>): Path {
@@ -462,80 +539,6 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         paint.clearShadowLayer()
     }
 
-    /**
-     * Creates, wraps and bakes a glow text stamp at a world-space point. Called
-     * from the screen once the user confirms the text dialog; the returned
-     * action goes straight into the ViewModel.
-     */
-    fun createGlowText(
-        rawText: String,
-        colorArgb: Int,
-        worldX: Float,
-        worldY: Float,
-    ): CanvasAction.GlowText? {
-        val clean = rawText.trim()
-        if (clean.isEmpty() || width <= 0) return null
-        val margin = GLOW_TEXT_MARGIN_DP * density
-        val textSizePx = GLOW_TEXT_SIZE_DP * density
-        val left = worldX.coerceIn(margin, (width - margin).coerceAtLeast(margin))
-        val available = (width - margin - left).coerceAtLeast(textSizePx * 3f)
-        val paint = glowTextPaint
-        paint.textSize = textSizePx
-        val lines = wrapText(clean, paint, available)
-        if (lines.isEmpty()) return null
-
-        val lineHeight = textSizePx * 1.25f
-        val firstBaseline = worldY + textSizePx
-        var widest = 0f
-        for (line in lines) widest = max(widest, paint.measureText(line))
-        val pad = textSizePx * 0.6f
-        val metrics = paint.fontMetrics
-        val action = CanvasAction.GlowText(
-            id = UUID.randomUUID().toString(),
-            lines = lines,
-            colorArgb = colorArgb,
-            x = left,
-            firstBaselineY = firstBaseline,
-            textSizePx = textSizePx,
-            lineHeightPx = lineHeight,
-            minX = left - pad,
-            minY = firstBaseline + metrics.ascent - pad,
-            maxX = left + widest + pad,
-            maxY = firstBaseline + (lines.size - 1) * lineHeight + metrics.descent + pad,
-        )
-        bakeAction(action)
-        lastBakedActionId = action.id
-        invalidate()
-        return action
-    }
-
-    /** Greedy word-wrap that also hard-breaks words longer than the width. */
-    private fun wrapText(text: String, paint: Paint, maxWidth: Float): List<String> {
-        val lines = ArrayList<String>()
-        val widthArray = FloatArray(1)
-        for (paragraph in text.split('\n')) {
-            if (paragraph.isBlank()) {
-                lines.add("")
-                continue
-            }
-            var start = 0
-            while (start < paragraph.length) {
-                var count = paint.breakText(paragraph, start, paragraph.length, true, maxWidth, widthArray)
-                if (count <= 0) count = 1
-                var end = start + count
-                if (end < paragraph.length) {
-                    val space = paragraph.lastIndexOf(' ', end - 1)
-                    if (space > start) end = space
-                }
-                val line = paragraph.substring(start, end).trimEnd()
-                if (line.isNotEmpty()) lines.add(line)
-                start = end
-                while (start < paragraph.length && paragraph[start] == ' ') start++
-            }
-        }
-        return lines
-    }
-
     private fun bakePenStroke(stroke: CanvasAction.PenStroke) {
         bakeAction(stroke)
     }
@@ -567,7 +570,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             Gesture.PEN -> drawActivePen(canvas)
             Gesture.FREE_ERASE -> drawEraserCursor(canvas, eraserWidthPx / 2f, subtleContrastColor())
             Gesture.LINE_ERASE -> drawEraserCursor(canvas, 14f * density, lineEraseCursorColor())
-            Gesture.GLOW_TEXT, Gesture.NONE -> Unit
+            Gesture.NONE -> Unit
         }
     }
 
@@ -581,8 +584,21 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         canvas.save()
         canvas.translate(0f, -scrollOffsetY)
         if (activePoints.size == 1) {
-            dotPaint.color = color
-            canvas.drawCircle(activePoints[0].x, activePoints[0].y, penWidthPx / 2f, dotPaint)
+            if (activeStrokeIsGlow) {
+                drawGlowCircle(
+                    canvas,
+                    activePoints[0].x,
+                    activePoints[0].y,
+                    penWidthPx / 2f,
+                    color and 0x00FFFFFF,
+                    Color.alpha(color),
+                )
+            } else {
+                dotPaint.color = color
+                canvas.drawCircle(activePoints[0].x, activePoints[0].y, penWidthPx / 2f, dotPaint)
+            }
+        } else if (activeStrokeIsGlow) {
+            drawGlowPath(canvas, activePath, penWidthPx, color and 0x00FFFFFF, Color.alpha(color))
         } else {
             penPaint.color = color
             penPaint.strokeWidth = penWidthPx
@@ -688,11 +704,11 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     }
 
     private fun beginGesture(x: Float, y: Float) {
+        activeStrokeIsGlow = toolMode == ToolMode.GLOW_PEN
         gesture = when (toolMode) {
-            ToolMode.PEN -> Gesture.PEN
+            ToolMode.PEN, ToolMode.GLOW_PEN -> Gesture.PEN
             ToolMode.FREE_ERASER -> Gesture.FREE_ERASE
             ToolMode.LINE_ERASER -> Gesture.LINE_ERASE
-            ToolMode.GLOW_TEXT -> Gesture.GLOW_TEXT
         }
         activePoints.clear()
         activePath.reset()
@@ -718,7 +734,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
                 lineEraseMoved = false
             }
 
-            Gesture.GLOW_TEXT, Gesture.NONE -> Unit
+            Gesture.NONE -> Unit
         }
         onDrawingChanged?.invoke(true)
         invalidate()
@@ -755,7 +771,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
                 invalidate()
             }
 
-            Gesture.GLOW_TEXT, Gesture.NONE -> Unit
+            Gesture.NONE -> Unit
         }
     }
 
@@ -887,7 +903,6 @@ class WhiteboardCanvasView @JvmOverloads constructor(
                     )
                 }
             }
-            Gesture.GLOW_TEXT -> onGlowTextTap?.invoke(screenX, screenY + scrollOffsetY)
             Gesture.NONE -> Unit
         }
         gesture = Gesture.NONE
@@ -902,7 +917,9 @@ class WhiteboardCanvasView @JvmOverloads constructor(
         if (activePoints.isEmpty()) return
         val points = ArrayList(activePoints)
         val width = penWidthPx
-        val bounds = boundsForPoints(points, width)
+        val glow = activeStrokeIsGlow
+        // The halo reaches 1.3x the stroke width from the centre line.
+        val bounds = boundsForPoints(points, if (glow) width * 2.6f else width)
         val stroke = CanvasAction.PenStroke(
             id = UUID.randomUUID().toString(),
             points = points,
@@ -913,6 +930,7 @@ class WhiteboardCanvasView @JvmOverloads constructor(
             minY = bounds[1],
             maxX = bounds[2],
             maxY = bounds[3],
+            glow = glow,
         )
         bakePenStroke(stroke)
         lastBakedActionId = stroke.id
@@ -1048,7 +1066,5 @@ class WhiteboardCanvasView @JvmOverloads constructor(
     private companion object {
         const val MULTI_TOUCH_GUARD_MS = 80L
         const val TILE_COUNT = 2
-        const val GLOW_TEXT_SIZE_DP = 40f
-        const val GLOW_TEXT_MARGIN_DP = 20f
     }
 }

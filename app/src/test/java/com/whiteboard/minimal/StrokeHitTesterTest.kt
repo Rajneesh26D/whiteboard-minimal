@@ -187,6 +187,6 @@ class StrokeHitTesterTest {
     fun toolModes_areStable() {
         assertEquals(4, ToolMode.entries.size)
         assertEquals(ToolMode.PEN, ToolMode.valueOf("PEN"))
-        assertEquals(ToolMode.GLOW_TEXT, ToolMode.valueOf("GLOW_TEXT"))
+        assertEquals(ToolMode.GLOW_PEN, ToolMode.valueOf("GLOW_PEN"))
     }
 }

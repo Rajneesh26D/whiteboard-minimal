@@ -12,9 +12,9 @@ A zero-lag, minimalist Android whiteboard: one smooth pen, a huge colour studio,
 
 ## Features
 
-- **Handwriting first** — one smooth pen (no highlighter or shapes) plus a separate glowing-text stamp. Round cap/join, anti-aliased, dithering, a genuinely thin 1–24 dp range with Fine (1.5) / Medium (3) / Bold (6) / Marker (12) presets.
-- **Two pens** — pen slot 1 and pen slot 2 keep independent colours and widths, so switching ink is one tap instead of reopening the colour studio.
-- **Glow text** — tap with the Glow tool, type, pick red, yellow or green, and place neon text that keeps its own soft halo. Line and Free erasers both remove stamps.
+- **Handwriting first** — one smooth pen (no highlighter or shapes). Round cap/join, anti-aliased, dithering, a genuinely thin 1–24 dp range with Fine (1.5) / Medium (3) / Bold (6) / Marker (12) presets.
+- **Three pens** — two normal pens plus a glowing marker, each with its own colour and its own thickness. Switching pens is one tap on the top bar, no colour studio round-trip.
+- **Glow marker** — the third pen paints neon strokes with a soft layered halo (red, yellow, green or any picked colour). The halo stays crisp on both white and black pages and is stored with the stroke.
 - **Colour studio** — 62 curated swatches in six categories, an interactive HSV saturation/value square, a 360° hue bar, validated `#RRGGBB` input and the last 10 used colours.
 - **Dual eraser** — pixel-accurate Free Eraser (`CLEAR` on the transparent stroke bitmap, adjustable 8–48 dp) and whole-stroke Line Eraser with fast segment-vs-polyline hit testing. Tapping the eraser button always shows both modes.
 - **Undo / redo** — 50 snapshots covering pen strokes, eraser strokes, line-erase deletions and Clear.
@@ -22,7 +22,7 @@ A zero-lag, minimalist Android whiteboard: one smooth pen, a huge colour studio,
 - **Adaptive black & white** — pure black ink on the white page and pure white ink on the black page follow the theme; chromatic colours keep their exact ARGB values. System bar icons switch with the theme.
 - **Maximised drawing space** — compact pill toolbar, one-tap collapse to a 36 dp translucent handle, and the toolbar fades to 15% and stops intercepting touches while you draw.
 - **Screen stays awake** — the window keeps the display on while the board is open and releases it in the background.
-- **Top quick bar** — two pens, eraser (with a free/line mode menu), the glow-text tool, undo and redo stay pinned to the top edge, so the tool you need is always one tap away. The eraser remembers whether you last used the Free or Line eraser.
+- **Top quick bar** — three pens, eraser (with a free/line mode menu), undo and redo stay pinned to the top edge, so the tool you need is always one tap away. The eraser remembers whether you last used the Free or Line eraser.
 
 ## Architecture
 
@@ -46,7 +46,6 @@ app/src/main/java/com/whiteboard/minimal/
 │       ├── ColorPickerSheet.kt
 │       ├── ThicknessPopover.kt
 │       ├── EraserModePopover.kt
-│       ├── GlowTextDialog.kt
 │       └── EdgeScrollBar.kt
 ```
 
